@@ -362,7 +362,15 @@ test('authorize refuses a redirect the client did not register', async () => {
     const res = await authorizeRaw(clientId, redirectUri);
     assert.equal(res.statusCode, 400, name);
     assert.equal(res.headers!.Location, undefined, name);
-    assert.equal(JSON.parse(res.body as string).error, error, name);
+    const body = JSON.parse(res.body as string);
+    assert.equal(body.error, error, name);
+    if (error === 'invalid_client') {
+      assert.equal(
+        body.error_description,
+        "This app's connection to Netlify is out of date. Remove Netlify from the app and add it again.",
+        name,
+      );
+    }
   }
 });
 

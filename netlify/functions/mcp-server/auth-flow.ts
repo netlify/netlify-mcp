@@ -42,7 +42,7 @@ async function validateClientRedirect(
 
   const [error, description] = client
     ? ['invalid_request', 'redirect_uri does not match a registered redirect URI for this client']
-    : ['invalid_client', 'Unregistered client_id or redirect_uri'];
+    : ['invalid_client', "This app's connection to Netlify is out of date. Remove Netlify from the app and add it again."];
   return {
     error: oauthError(400, error, description, op, {
       source,
