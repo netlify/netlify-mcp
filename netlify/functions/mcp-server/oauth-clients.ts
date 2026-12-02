@@ -41,6 +41,17 @@ export const staticClients: StaticClient[] = [
     response_types: ["code"],
     token_endpoint_auth_method: "client_secret_post",
   },
+  // ChatGPT registered before this server issued stateless client ids. It reuses
+  // this one id for all of its users and does not register again, so the id has
+  // to stay valid, with only ChatGPT's own redirect.
+  {
+    // public client: no secret, PKCE only
+    client_id: "2m93QbON-vPRJMMIGA_MEzG1fkejj4JNAgb97ZC3gPd",
+    redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+  },
 ];
 
 export function getClientById(id: string | null | undefined): StaticClient | undefined {

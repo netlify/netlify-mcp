@@ -390,3 +390,46 @@ test('authorize still accepts registered redirects, with loopback port variance'
   assert.ok(await authorize(custom, 'cursor://anysphere.cursor-mcp/oauth/callback'));
   assert.ok(await authorize(staticClients[0].client_id, staticClients[0].redirect_uris[0]));
 });
+
+const CHATGPT_CLIENT_ID = '2m93QbON-vPRJMMIGA_MEzG1fkejj4JNAgb97ZC3gPd';
+const CHATGPT_REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
+
+test('the pinned ChatGPT client signs in only through its registered redirect', async () => {
+  const pinned = staticClients.find((client) => client.client_id === CHATGPT_CLIENT_ID);
+  assert.deepEqual(pinned?.redirect_uris, [CHATGPT_REDIRECT]);
+
+  const initState = await authorize(CHATGPT_CLIENT_ID, CHATGPT_REDIRECT);
+  const redirected = await serverRedirect(initState);
+  assert.equal(redirected.statusCode, 303);
+  const location = new URL(redirected.headers!.Location as string);
+  assert.equal(`${location.origin}${location.pathname}`, CHATGPT_REDIRECT);
+  const code = location.searchParams.get('code') as string;
+
+  // No client secret: ChatGPT is a public client and proves itself with PKCE.
+  const tokens = await exchange(code, CHATGPT_CLIENT_ID, CHATGPT_REDIRECT);
+  assert.equal(tokens.status, 200);
+  assert.ok(tokens.json.access_token);
+});
+
+test('the pinned ChatGPT client is refused at authorize for any other redirect', async () => {
+  for (const redirectUri of ['https://chatgpt-copy.example/cb', 'vscode-insiders://openai.chatgpt/connector/oauth_callback']) {
+    const res = await authorizeRaw(CHATGPT_CLIENT_ID, redirectUri);
+    assert.equal(res.statusCode, 400, redirectUri);
+    assert.equal(res.headers!.Location, undefined, redirectUri);
+    assert.equal(JSON.parse(res.body as string).error, 'invalid_request', redirectUri);
+  }
+});
+
+test('server-redirect refuses a signed state pairing the pinned ChatGPT client with another redirect', async () => {
+  const initState = await signInitState({
+    response_type: 'code',
+    client_id: CHATGPT_CLIENT_ID,
+    redirect_uri: ATTACKER_REDIRECT,
+    code_challenge: CHALLENGE,
+    code_challenge_method: 'S256',
+  });
+
+  const res = await serverRedirect(initState);
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.headers!.Location, undefined);
+});
