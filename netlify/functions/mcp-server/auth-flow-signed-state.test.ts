@@ -23,6 +23,8 @@ const ISSUER = 'https://mcp.netlify.example.com';
 const CLIENT_REDIRECT = 'https://client.example.com/callback';
 const ATTACKER_REDIRECT = 'https://attacker.example/callback';
 const UNKNOWN_CLIENT_ID = '04h21HFUowLQH3kYrlddRyUzMGvIGB7ev3AYhbIhOeY';
+const CHATGPT_CLIENT_ID = '2m93QbON-vPRJMMIGA_MEzG1fkejj4JNAgb97ZC3gPd';
+const CHATGPT_REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
 const VERIFIER = 'verifier-'.padEnd(64, 'x');
 const CHALLENGE = createHash('sha256').update(VERIFIER).digest('base64url');
 
@@ -356,6 +358,8 @@ test('authorize refuses a redirect the client did not register', async () => {
     ['static client, other redirect', staticClients[0].client_id, ATTACKER_REDIRECT, 'invalid_request'],
     ['undecryptable client_id', 'a..b.c.d', ATTACKER_REDIRECT, 'invalid_client'],
     ['unregistered custom scheme', registered, 'evil://callback', 'invalid_request'],
+    ['pinned ChatGPT client, other https redirect', CHATGPT_CLIENT_ID, 'https://chatgpt-copy.example/cb', 'invalid_request'],
+    ['pinned ChatGPT client, editor redirect', CHATGPT_CLIENT_ID, 'vscode-insiders://openai.chatgpt/connector/oauth_callback', 'invalid_request'],
   ];
 
   for (const [name, clientId, redirectUri, error] of cases) {
@@ -376,7 +380,7 @@ test('authorize refuses a redirect the client did not register', async () => {
 
 test('server-redirect refuses a signed state naming a redirect the client did not register', async () => {
   const registered = await registerClient(CLIENT_REDIRECT);
-  for (const clientId of [registered, UNKNOWN_CLIENT_ID]) {
+  for (const clientId of [registered, UNKNOWN_CLIENT_ID, CHATGPT_CLIENT_ID]) {
     const initState = await signInitState({
       response_type: 'code',
       client_id: clientId,
@@ -399,9 +403,6 @@ test('authorize still accepts registered redirects, with loopback port variance'
   assert.ok(await authorize(staticClients[0].client_id, staticClients[0].redirect_uris[0]));
 });
 
-const CHATGPT_CLIENT_ID = '2m93QbON-vPRJMMIGA_MEzG1fkejj4JNAgb97ZC3gPd';
-const CHATGPT_REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
-
 test('the pinned ChatGPT client signs in only through its registered redirect', async () => {
   const pinned = staticClients.find((client) => client.client_id === CHATGPT_CLIENT_ID);
   assert.deepEqual(pinned?.redirect_uris, [CHATGPT_REDIRECT]);
@@ -417,27 +418,4 @@ test('the pinned ChatGPT client signs in only through its registered redirect', 
   const tokens = await exchange(code, CHATGPT_CLIENT_ID, CHATGPT_REDIRECT);
   assert.equal(tokens.status, 200);
   assert.ok(tokens.json.access_token);
-});
-
-test('the pinned ChatGPT client is refused at authorize for any other redirect', async () => {
-  for (const redirectUri of ['https://chatgpt-copy.example/cb', 'vscode-insiders://openai.chatgpt/connector/oauth_callback']) {
-    const res = await authorizeRaw(CHATGPT_CLIENT_ID, redirectUri);
-    assert.equal(res.statusCode, 400, redirectUri);
-    assert.equal(res.headers!.Location, undefined, redirectUri);
-    assert.equal(JSON.parse(res.body as string).error, 'invalid_request', redirectUri);
-  }
-});
-
-test('server-redirect refuses a signed state pairing the pinned ChatGPT client with another redirect', async () => {
-  const initState = await signInitState({
-    response_type: 'code',
-    client_id: CHATGPT_CLIENT_ID,
-    redirect_uri: ATTACKER_REDIRECT,
-    code_challenge: CHALLENGE,
-    code_challenge_method: 'S256',
-  });
-
-  const res = await serverRedirect(initState);
-  assert.equal(res.statusCode, 400);
-  assert.equal(res.headers!.Location, undefined);
 });
