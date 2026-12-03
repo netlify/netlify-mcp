@@ -246,11 +246,14 @@ async function handleMCPPost(req: Request) {
   }
 
   // Reconstruct a request with the buffered body so the v2 handler can read it
-  // (req's stream was consumed above).
+  // (req's stream was consumed above). Carry the original abort signal over: the
+  // SDK closes streamed (SSE) responses when it fires, so without it a client
+  // that disconnects leaves the function running until the platform timeout.
   const reqWithBody = new Request(req.url, {
     method: req.method,
     headers: req.headers,
     body: JSON.stringify(body),
+    signal: req.signal,
   });
 
   // Build the MCP server for THIS request. The factory closes over the request +
@@ -294,6 +297,21 @@ async function handleMCPPost(req: Request) {
       } catch (error) {
         log.error('Failed to bind domain tools', { err: error });
       }
+
+      // We never send list-changed notifications: the tool and resource lists
+      // are fixed per deploy, and each request gets its own server, so nothing
+      // could deliver one anyway. The SDK advertises `listChanged: true` by
+      // default, and then answers a 2026-07-28 `subscriptions/listen` with an SSE
+      // stream that stays open forever (a keepalive every 15s). On Netlify
+      // Functions each of those streams is a function that runs to its timeout,
+      // and clients reconnect when it ends. With `false`, the SDK acknowledges
+      // the subscription and closes the stream at once.
+      const advertised = server.server.getCapabilities();
+      server.server.registerCapabilities({
+        ...(advertised.tools && { tools: { listChanged: false } }),
+        ...(advertised.resources && { resources: { listChanged: false } }),
+        ...(advertised.prompts && { prompts: { listChanged: false } }),
+      });
 
       return server;
     },
