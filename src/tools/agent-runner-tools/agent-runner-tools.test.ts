@@ -392,15 +392,6 @@ for (const [name, status, body, expected] of startRunFailures) {
   });
 }
 
-test('start-run throws NetlifyUnauthError on a 401', async (t) => {
-  const { startRunDomainTool } = await import('./start-run.ts');
-  const { NetlifyUnauthError } = await import('../../utils/api-networking.ts');
-
-  t.mock.method(globalThis, 'fetch', async () => json({}, 401));
-
-  await assert.rejects(startRunDomainTool.cb(startRunInput, { request: testRequest() }), NetlifyUnauthError);
-});
-
 test('start-run carries the hand-off rule in its description and its prompt field', async () => {
   const { startRunDomainTool } = await import('./start-run.ts');
   const { HANDOFF_RULE } = await import('./agent-runner-utils.ts');
@@ -491,15 +482,6 @@ for (const [name, status, body, expected] of followUpFailures) {
   });
 }
 
-test('follow-up-run throws NetlifyUnauthError on a 401', async (t) => {
-  const { followUpRunDomainTool } = await import('./follow-up-run.ts');
-  const { NetlifyUnauthError } = await import('../../utils/api-networking.ts');
-
-  t.mock.method(globalThis, 'fetch', async () => json({}, 401));
-
-  await assert.rejects(followUpRunDomainTool.cb(followUpInput, { request: testRequest() }), NetlifyUnauthError);
-});
-
 test('follow-up-run carries the context and credits notes in its prompt field', async () => {
   const { followUpRunDomainTool } = await import('./follow-up-run.ts');
   const { CREDITS_NOTE, FOLLOW_UP_CONTEXT_NOTE } = await import('./agent-runner-utils.ts');
@@ -580,16 +562,14 @@ test('answer-run-question rejects empty answers at the schema', async () => {
   assert.equal(answerRunQuestionDomainTool.inputSchema.safeParse({ ...answerInput, answers: [] }).success, false);
 });
 
-test('answer-run-question throws NetlifyUnauthError on a 401', async (t) => {
+test('answer-run-question relays the API text on a 400', async (t) => {
   const { answerRunQuestionDomainTool } = await import('./answer-run-question.ts');
-  const { NetlifyUnauthError } = await import('../../utils/api-networking.ts');
 
-  t.mock.method(globalThis, 'fetch', async () => json({}, 401));
+  t.mock.method(globalThis, 'fetch', async () => json({ error: 'Connect GitHub in the dashboard first.' }, 400));
 
-  await assert.rejects(
-    answerRunQuestionDomainTool.cb({ ...answerInput, skip: true }, { request: testRequest() }),
-    NetlifyUnauthError,
-  );
+  const result = await answerRunQuestionDomainTool.cb({ ...answerInput, answers: ['yes'] }, { request: testRequest() });
+
+  assert.equal(result, 'Failed to send the answer: Connect GitHub in the dashboard first.');
 });
 
 const runRequestLines = (logMock: { mock: { calls: { arguments: unknown[] }[] } }) =>
@@ -643,6 +623,47 @@ test('start-run logs an unknown error code as other and never the raw value', as
   assert.equal(lines[0].errorCode, 'other');
   assert.ok(!String(logMock.mock.calls[0].arguments[0]).includes('SENTINEL_SECRET_VALUE'));
 });
+
+for (const [status, errorCode] of [[429, 'concurrency_limit_reached'], [403, 'plan_not_eligible']] as const) {
+  test(`start-run logs ${errorCode} by name`, async (t) => {
+    const { startRunDomainTool } = await import('./start-run.ts');
+
+    t.mock.method(globalThis, 'fetch', async () => json({ error_code: errorCode }, status));
+    const logMock = t.mock.method(console, 'log', () => {});
+
+    await startRunDomainTool.cb(startRunInput, { request: testRequest() });
+
+    const lines = runRequestLines(logMock);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].errorCode, errorCode);
+  });
+}
+
+const unauthorizedCalls: [string, () => Promise<unknown>][] = [
+  ['start-run', async () => (await import('./start-run.ts')).startRunDomainTool.cb(startRunInput, { request: testRequest() })],
+  ['follow-up-run', async () => (await import('./follow-up-run.ts')).followUpRunDomainTool.cb(followUpInput, { request: testRequest() })],
+  [
+    'answer-run-question',
+    async () =>
+      (await import('./answer-run-question.ts')).answerRunQuestionDomainTool.cb({ ...answerInput, skip: true }, { request: testRequest() }),
+  ],
+];
+
+for (const [operation, call] of unauthorizedCalls) {
+  test(`${operation} logs a remote 401, then rejects with NetlifyApiError`, async (t) => {
+    const { NetlifyApiError } = await import('../../utils/api-networking.ts');
+
+    t.mock.method(globalThis, 'fetch', async () => json({}, 401));
+    const logMock = t.mock.method(console, 'log', () => {});
+
+    await assert.rejects(call(), (error) => error instanceof NetlifyApiError && error.status === 401);
+
+    const lines = runRequestLines(logMock);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].domainOperation, operation);
+    assert.equal(lines[0].status, 401);
+  });
+}
 
 test('start-run rejects with NetlifyApiError on a 500 after logging the status', async (t) => {
   const { startRunDomainTool } = await import('./start-run.ts');

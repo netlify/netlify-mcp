@@ -1,4 +1,4 @@
-import { authenticatedFetch, NetlifyApiError, NetlifyUnauthError } from '../../utils/api-networking.js';
+import { authenticatedFetch, NetlifyApiError } from '../../utils/api-networking.js';
 import { log } from '../../../netlify/functions/mcp-server/logger.js';
 import type { NetlifyAgentRunnerSnapshotResponse } from '../../utils/api-types.js';
 
@@ -50,7 +50,9 @@ const KNOWN_ERROR_CODES = new Set([
   'ai_credit_limit_exceeded',
   'ai_credit_limit_reached',
   'active_session_exists',
+  'concurrency_limit_reached',
   'follow_up_unavailable',
+  'plan_not_eligible',
 ]);
 
 type RunFailure = { errorCode?: string; errorText?: string };
@@ -89,6 +91,10 @@ export function agentRunnerFailureMessage(status: number, failure: RunFailure, a
   const detail = errorText ? ` ${errorText}` : '';
 
   switch (status) {
+    case 400:
+      // e.g. answering a connect-a-service question, which the user has to do in the dashboard.
+      if (errorText) return `Failed to ${action}: ${errorText}`;
+      break;
     case 404:
       return NOT_FOUND_MESSAGE;
     case 403:
@@ -120,7 +126,9 @@ export function agentRunnerFailureMessage(status: number, failure: RunFailure, a
 
 // POSTs a JSON body and folds the failure paths into one result: `error` is a message to
 // return as-is, `data` is the parsed body or null when a successful response could not be read.
-// A 5xx throws so the tool wrapper records it as a failure.
+// A 5xx throws so the tool wrapper records it as a failure. A remote 401 throws
+// NetlifyApiError, as getAPIJSONResult does: the wrapper treats NetlifyUnauthError as a
+// failure to resolve the token and logs nothing for it.
 export async function postAgentRunnerJson<T>(
   path: string,
   body: unknown,
@@ -130,14 +138,10 @@ export async function postAgentRunnerJson<T>(
 ): Promise<{ error: string } | { data: T | null }> {
   const response = await authenticatedFetch(path, { method: 'POST', body: JSON.stringify(body) }, request);
 
-  if (response.status === 401 && request) {
-    throw new NetlifyUnauthError(`Unauthenticated request to Netlify API. ${path.split('?')[0]}`);
-  }
-
   if (!response.ok) {
     const failure = await readFailureBody(response);
     logRunRequest(request, { ...fields, status: response.status, errorCode: failure.errorCode });
-    if (response.status >= 500) throw new NetlifyApiError(response.status);
+    if (response.status >= 500 || (response.status === 401 && request)) throw new NetlifyApiError(response.status);
     return { error: agentRunnerFailureMessage(response.status, failure, action) };
   }
 
