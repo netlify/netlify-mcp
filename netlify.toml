@@ -13,6 +13,11 @@
   function = "proxy"
   path = "/proxy/:token/*"
 
+# The server (netlify/server/index.ts) claims the same paths as the v2 functions
+# whose handlers it calls. Keep this list in step with their `config.path`.
+[server]
+  path = ["/mcp", "/events/relay/*", "/mcp/server-card", "/.well-known/mcp/server-card.json"]
+
 [[redirects]]
   from = "/mcp/*"
   to = ".netlify/functions/mcp/:splat"
