@@ -1,4 +1,7 @@
 
+[build]
+  publish = "public"
+
 [build.environment]
   NPM_VERSION = "11"
 
@@ -61,9 +64,9 @@
   status = 200
 
 # Domain ownership proof for the OpenAI apps/plugin directory. The file is a
-# static asset at the repo root (this site publishes the root, so no build step
-# is involved); this header only pins its Content-Type, since the token file has
-# no extension and would otherwise be served as a generic binary download.
+# static asset in public/, the publish directory; this header only pins its
+# Content-Type, since the token file has no extension and would otherwise be
+# served as a generic binary download.
 [[headers]]
   for = "/.well-known/openai-apps-challenge"
   [headers.values]
