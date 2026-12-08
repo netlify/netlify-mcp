@@ -4,4 +4,13 @@
   semanticCommits: 'enabled',
   dependencyDashboard: true,
   postUpdateOptions: ['npmDedupe'],
+  packageRules: [
+    {
+      // The MCP SDK packages are released together and `server` depends on an
+      // exact `core` version. Updating them in separate PRs leaves two copies
+      // of `core` installed until the second PR merges.
+      matchPackageNames: ['@modelcontextprotocol/**'],
+      groupName: 'MCP SDK',
+    },
+  ],
 }
