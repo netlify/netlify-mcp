@@ -51,7 +51,10 @@ function host() {
     },
     addEventListener: (type: string, callback: any) => { listeners[type] = callback; },
   };
-  runInNewContext(agentRunHtml.match(/<script>([\s\S]*?)<\/script>/)![1], {
+  const scriptOpen = agentRunHtml.indexOf('<script>');
+  const scriptClose = agentRunHtml.lastIndexOf('</script>');
+  assert.ok(scriptOpen !== -1 && scriptClose > scriptOpen, 'the card page must contain a <script> block');
+  runInNewContext(agentRunHtml.slice(scriptOpen + '<script>'.length, scriptClose), {
     document, window: { parent, addEventListener: document.addEventListener },
     ResizeObserver: class { observe() {} },
     performance: { now: () => now },
@@ -721,7 +724,10 @@ test('Try again messages the model at "Didn\'t start" and at failed', async () =
 });
 
 // The fake DOM has no ancestors, so check the shipped markup for what sits inside the #body container.
-const bodyMarkup = agentRunHtml.match(/<main id="body">([\s\S]*?)<\/main>/)![1];
+const bodyOpen = agentRunHtml.indexOf('<main id="body">');
+const bodyClose = agentRunHtml.indexOf('</main>', bodyOpen);
+assert.ok(bodyOpen !== -1 && bodyClose !== -1, 'the card page must contain <main id="body">');
+const bodyMarkup = agentRunHtml.slice(bodyOpen + '<main id="body">'.length, bodyClose);
 
 test('the controls that must show while #body is hidden are not inside #body', () => {
   for (const id of ['retry', 'try-again', 'retry-note', 'refresh', 'badge', 'status', 'notice', 'link-error']) {
