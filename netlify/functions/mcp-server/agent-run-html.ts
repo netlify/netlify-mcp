@@ -74,7 +74,7 @@ export const agentRunHtml = String.raw`<!doctype html>
     // The open question's form, kept while the same refId stays pending; answeredRef is the last refId we sent.
     let form = null, answering = false, answeredRef = null;
     let windowStart = performance.now();
-    let lastStage = null, readyMessaged = false;
+    let lastStage = null, checkedLive = false, finalMessaged = false;
     const pending = new Map();
 
     // The small standard MCP Apps bridge; all authenticated reads go through the host.
@@ -112,9 +112,12 @@ export const agentRunHtml = String.raw`<!doctype html>
     function tell(method, params) {
       if (ready) request(method, params).catch(() => {});
     }
-    function inform(run) {
+    // fromCheck is true for a result this card asked for. The host also replays the original tool result when a chat is reopened,
+    // so only a stage this card watched change from live may post a message as the user.
+    function inform(run, fromCheck) {
+      const watchedLive = fromCheck && checkedLive;
+      if (fromCheck && LIVE.includes(run.stage)) checkedLive = true;
       if (run.stage === lastStage) return;
-      const previous = lastStage;
       lastStage = run.stage;
       tell('ui/update-model-context', {
         structuredContent: { netlifyAgentRun: {
@@ -122,13 +125,14 @@ export const agentRunHtml = String.raw`<!doctype html>
         } },
         content: [{ type: 'text', text: 'Netlify Agent Runner run ' + run.runId + ' is ' + run.stage + '.' }],
       });
-      if (run.stage === 'ready' && previous && !readyMessaged) {
-        readyMessaged = true;
-        tell('ui/message', { role: 'user', content: { type: 'text', text:
-          'The Netlify Agent Runner run ' + run.runId + ' has finished.' +
+      if (!watchedLive || finalMessaged || (run.stage !== 'ready' && run.stage !== 'failed')) return;
+      finalMessaged = true;
+      const text = run.stage === 'ready'
+        ? 'The Netlify Agent Runner run ' + run.runId + ' has finished.' +
           (run.previewUrl ? ' Preview: ' + run.previewUrl + '.' : '') +
-          " Check it with get-run and tell me what's next." } });
-      }
+          " Check it with get-run and tell me what's next."
+        : 'The Netlify Agent Runner run ' + run.runId + ' failed. Check it with get-run and tell me what happened.';
+      tell('ui/message', { role: 'user', content: [{ type: 'text', text }] });
     }
 
     function element(tag, text, className) {
@@ -157,11 +161,15 @@ export const agentRunHtml = String.raw`<!doctype html>
       starting: () => ({ label: 'Starting', status: 'The run is starting.' }),
       working: run => ({ label: 'Working', status: run.state === 'done' ? 'Building the preview' : 'The run is working.' }),
       waiting: () => ({ label: 'Waiting', status: 'Waiting on you' }),
-      ready: run => ({
-        label: 'Ready', tone: 'good',
-        status: editsCode(run) && run.hasResultDiff === false ? 'No changes were made' : 'The run is ready.',
-        publish: editsCode(run) && run.hasResultDiff !== false,
-      }),
+      ready: run => {
+        const changed = editsCode(run) && run.hasResultDiff !== false;
+        return {
+          label: 'Ready', tone: 'good',
+          status: editsCode(run) && run.hasResultDiff === false ? 'No changes were made'
+            : changed && !run.previewUrl ? 'Finished without a preview' : 'The run is ready.',
+          publish: changed && !!run.previewUrl,
+        };
+      },
       failed: run => ({ label: 'Failed', tone: 'bad', status: run.failureReason || 'The run failed.' }),
       ended: () => ({ label: 'Ended', status: 'The run has ended.' }),
     };
@@ -264,7 +272,7 @@ export const agentRunHtml = String.raw`<!doctype html>
         });
         if (result?.isError) render(result);
         answeredRef = current.refId;
-        if (result?.structuredContent) render(result); else refreshAfter = true;
+        if (result?.structuredContent) render(result, true); else refreshAfter = true;
       } catch (error) {
         current.error.textContent = error.message;
       } finally {
@@ -320,11 +328,11 @@ export const agentRunHtml = String.raw`<!doctype html>
       stoppedOnError = error.message;
       if (data) draw(plan()); else nodes.status.textContent = 'Could not load the run. ' + error.message;
     }
-    function render(result) {
+    function render(result, fromCheck) {
       if (result?.isError) throw new Error(result.content?.find(item => item.type === 'text')?.text || 'Please retry.');
       if (!result?.structuredContent) return;
       data = result.structuredContent;
-      inform(data);
+      inform(data, fromCheck);
       setBusy();
       schedule();
     }
@@ -338,7 +346,7 @@ export const agentRunHtml = String.raw`<!doctype html>
       refreshing = true;
       setBusy();
       try {
-        render(await request('tools/call', { name: 'netlify-refresh-agent-run', arguments: { runId: data.runId } }));
+        render(await request('tools/call', { name: 'netlify-refresh-agent-run', arguments: { runId: data.runId } }), true);
       } catch (error) {
         showError(error);
       } finally {
@@ -357,8 +365,8 @@ export const agentRunHtml = String.raw`<!doctype html>
       nodes.retryNote.textContent = '';
       nodes.tryAgain.disabled = true;
       try {
-        await request('ui/message', { role: 'user', content: { type: 'text', text:
-          'The Netlify Agent Runner run ' + data.runId + ' ' + what + '. Check it with get-run, then start it again.' } });
+        await request('ui/message', { role: 'user', content: [{ type: 'text', text:
+          'The Netlify Agent Runner run ' + data.runId + ' ' + what + '. Check it with get-run, then start it again.' }] });
       } catch {
         nodes.retryNote.textContent = 'Ask me in the chat to try again.';
       } finally {
