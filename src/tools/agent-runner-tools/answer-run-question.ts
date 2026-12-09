@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { NetlifyAgentRunnerSessionResponse } from '../../utils/api-types.js';
 import type { DomainTool } from '../types.js';
-import { postAgentRunnerJson } from './agent-runner-utils.js';
+import { postAgentRunnerJson, runStartedNextStep } from './agent-runner-utils.js';
 
 const answerRunQuestionParamsSchema = z.object({
   runId: z.string().describe('Id of the run that is waiting on an answer.'),
@@ -72,7 +72,11 @@ export const answerRunQuestionDomainTool: DomainTool<typeof answerRunQuestionPar
       runId,
       sessionId,
       state: result.state,
-      nextStep: 'Tell the user the run is resuming, then check its progress with get-run using the runId.',
+      nextStep: runStartedNextStep(
+        request,
+        'the run is resuming',
+        'Tell the user the run is resuming, then check its progress with get-run using the runId.',
+      ),
     });
   },
 };

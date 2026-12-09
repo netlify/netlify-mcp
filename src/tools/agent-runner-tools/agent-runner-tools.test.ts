@@ -720,3 +720,61 @@ test('logRunRequest writes nothing without a request', async (t) => {
 
   assert.equal(logMock.mock.callCount(), 0);
 });
+
+const cardTool = 'netlify-open-agent-run';
+
+const nextStepCases: [string, () => Promise<(request?: Request) => Promise<string>>, string, string, string][] = [
+  [
+    'start-run',
+    async () => {
+      const { startRunDomainTool } = await import('./start-run.ts');
+      return (request) => startRunDomainTool.cb(startRunInput, { request });
+    },
+    'the run has started',
+    'Tell the user the run has started, then check its progress with get-run using the runId.',
+    'run-1',
+  ],
+  [
+    'follow-up-run',
+    async () => {
+      const { followUpRunDomainTool } = await import('./follow-up-run.ts');
+      return (request) => followUpRunDomainTool.cb(followUpInput, { request });
+    },
+    'the follow-up has started',
+    'Tell the user the follow-up has started, then check its progress with get-run using the runId.',
+    'session-2',
+  ],
+  [
+    'answer-run-question',
+    async () => {
+      const { answerRunQuestionDomainTool } = await import('./answer-run-question.ts');
+      return (request) => answerRunQuestionDomainTool.cb({ ...answerInput, skip: true }, { request });
+    },
+    'the run is resuming',
+    'Tell the user the run is resuming, then check its progress with get-run using the runId.',
+    'session/2',
+  ],
+];
+
+for (const [name, load, started, localNextStep, id] of nextStepCases) {
+  test(`${name} points the hosted reply at the run card and leaves the local reply alone`, async (t) => {
+    const call = await load();
+    t.mock.method(globalThis, 'fetch', async () => json({ id, state: 'new' }, 201));
+
+    const hosted = JSON.parse(await call(testRequest()));
+    assert.equal(
+      hosted.nextStep,
+      `Tell the user ${started}. To show live progress in the chat, call ${cardTool} with the runId. Don't call get-run repeatedly in the same turn.`,
+    );
+
+    const previousToken = process.env.NETLIFY_PERSONAL_ACCESS_TOKEN;
+    process.env.NETLIFY_PERSONAL_ACCESS_TOKEN = 'nfp_local_token';
+    t.after(() => {
+      if (previousToken === undefined) delete process.env.NETLIFY_PERSONAL_ACCESS_TOKEN;
+      else process.env.NETLIFY_PERSONAL_ACCESS_TOKEN = previousToken;
+    });
+    const local = JSON.parse(await call(undefined));
+    assert.equal(local.nextStep, localNextStep);
+    assert.ok(!local.nextStep.includes(cardTool));
+  });
+}

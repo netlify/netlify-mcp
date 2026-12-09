@@ -38,6 +38,12 @@ export const toApiMode = (mode: RunMode): 'ask' | 'normal' | 'create' => (mode =
 export const runDashboardUrl = (siteName: string | null | undefined, runId: string): string | null =>
   siteName ? `https://app.netlify.com/projects/${siteName}/agent-runs/${runId}` : null;
 
+// A request is present only on the hosted server, the only one with the run card.
+export function runStartedNextStep(request: Request | undefined, started: string, localNextStep: string): string {
+  if (!request) return localNextStep;
+  return `Tell the user ${started}. To show live progress in the chat, call netlify-open-agent-run with the runId. Don't call get-run repeatedly in the same turn.`;
+}
+
 type AgentRunnerWriteOperation = 'start-run' | 'follow-up-run' | 'answer-run-question';
 
 export interface RunRequestFields {
