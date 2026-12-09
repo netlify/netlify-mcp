@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { NetlifyAgentRunnerSessionResponse } from '../../utils/api-types.js';
 import type { DomainTool } from '../types.js';
-import { postAgentRunnerJson } from './agent-runner-utils.js';
+import { postAgentRunnerJson, runStartedNextStep } from './agent-runner-utils.js';
 
 const answerRunQuestionParamsSchema = z.object({
   runId: z.string().describe('Id of the run that is waiting on an answer.'),
@@ -19,6 +19,33 @@ const answerRunQuestionParamsSchema = z.object({
   instruction: z.string().optional().describe('Optional note to the agent when skipping.'),
 });
 
+export type RunAnswerInput = z.infer<typeof answerRunQuestionParamsSchema>;
+
+// Shared by the answer-run-question domain tool and the run card's answer tool.
+export async function sendRunAnswer(
+  { runId, sessionId, refId, answers, skip, instruction }: RunAnswerInput,
+  request: Request | undefined,
+): Promise<{ error: string } | { state: string | null }> {
+  const hasAnswers = answers !== undefined;
+  if (hasAnswers === (skip === true)) {
+    return { error: 'Provide either answers (a non-empty list, one entry per question) or skip: true, but not both.' };
+  }
+
+  const result = await postAgentRunnerJson<NetlifyAgentRunnerSessionResponse>(
+    `/api/v1/agent_runners/${encodeURIComponent(runId)}/sessions/${encodeURIComponent(sessionId)}/answers`,
+    hasAnswers ? { refId, response: answers } : { refId, skipped: true, ...(instruction ? { instruction } : {}) },
+    request,
+    'send the answer',
+    { domainOperation: 'answer-run-question' },
+  );
+
+  if ('error' in result) return result;
+  if (!result.data) {
+    return { error: 'The answer may have been accepted, but the response could not be read. Check the run with get-run.' };
+  }
+  return { state: result.data.state ?? null };
+}
+
 export const answerRunQuestionDomainTool: DomainTool<typeof answerRunQuestionParamsSchema> = {
   domain: 'agent-runner',
   operation: 'answer-run-question',
@@ -31,29 +58,18 @@ export const answerRunQuestionDomainTool: DomainTool<typeof answerRunQuestionPar
     idempotentHint: false,
   },
   cb: async ({ runId, sessionId, refId, answers, skip, instruction }, { request }) => {
-    const hasAnswers = answers !== undefined;
-    if (hasAnswers === (skip === true)) {
-      return 'Provide either answers (a non-empty list, one entry per question) or skip: true, but not both.';
-    }
-
-    const result = await postAgentRunnerJson<NetlifyAgentRunnerSessionResponse>(
-      `/api/v1/agent_runners/${encodeURIComponent(runId)}/sessions/${encodeURIComponent(sessionId)}/answers`,
-      hasAnswers ? { refId, response: answers } : { refId, skipped: true, ...(instruction ? { instruction } : {}) },
-      request,
-      'send the answer',
-      { domainOperation: 'answer-run-question' },
-    );
-
+    const result = await sendRunAnswer({ runId, sessionId, refId, answers, skip, instruction }, request);
     if ('error' in result) return result.error;
-    if (!result.data) {
-      return 'The answer may have been accepted, but the response could not be read. Check the run with get-run.';
-    }
 
     return JSON.stringify({
       runId,
       sessionId,
-      state: result.data.state ?? null,
-      nextStep: 'Tell the user the run is resuming, then check its progress with get-run using the runId.',
+      state: result.state,
+      nextStep: runStartedNextStep(
+        request,
+        'the run is resuming',
+        'Tell the user the run is resuming, then check its progress with get-run using the runId.',
+      ),
     });
   },
 };

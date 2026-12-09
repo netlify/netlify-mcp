@@ -1,9 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { getAPIJSONResult, NetlifyApiError, NetlifyUnauthError } from '../../../src/utils/api-networking.ts';
+import { getAPIJSONResult } from '../../../src/utils/api-networking.ts';
 import type { NetlifyDeployResponse, NetlifySiteResponse } from '../../../src/utils/api-types.ts';
+import { withToolLogging } from './app-tool-logging.ts';
 import { deploymentsHtml } from './deployments-html.ts';
-import { log } from './logger.ts';
 
 const RESOURCE_URI = 'ui://netlify/deployments-v13.html';
 const MIME_TYPE = 'text/html;profile=mcp-app';
@@ -87,20 +87,9 @@ export function registerDeploymentsApp(server: McpServer, request: Request): voi
     };
   };
 
-  // Match the call's operation dimension and the domain tools' failure severity.
   const readWithLogging = async (toolName: string, args: DeploymentsInput, includeProject = false) => {
     if (args.deployId && args.status) throw new Error('Filters apply to the project list, not a specific deploy.');
-    try {
-      return await readDeployments(args, includeProject);
-    } catch (err) {
-      if (err instanceof NetlifyUnauthError) throw err;
-      if (err instanceof NetlifyApiError && err.status < 500) {
-        log.warn('tool operation client error', { operation: toolName, toolName, status: err.status });
-      } else {
-        log.error('tool operation failed', { operation: toolName, toolName, err });
-      }
-      throw err;
-    }
+    return withToolLogging(toolName, () => readDeployments(args, includeProject));
   };
 
   server.registerTool('netlify-open-deployments', {

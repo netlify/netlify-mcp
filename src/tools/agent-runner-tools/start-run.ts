@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import type { NetlifyAgentRunnerResponse } from '../../utils/api-types.js';
 import type { DomainTool } from '../types.js';
-import { CREDITS_NOTE, HANDOFF_RULE, PROMPT_CONTEXT_NOTE, postAgentRunnerJson, toApiMode } from './agent-runner-utils.js';
+import {
+  CREDITS_NOTE,
+  HANDOFF_RULE,
+  PROMPT_CONTEXT_NOTE,
+  postAgentRunnerJson,
+  runStartedNextStep,
+  toApiMode,
+} from './agent-runner-utils.js';
 
 const startRunParamsSchema = z.object({
   siteId: z.string().describe('Id of the Netlify project to run against.'),
@@ -55,7 +62,11 @@ export const startRunDomainTool: DomainTool<typeof startRunParamsSchema> = {
       siteId: run.site_id ?? siteId,
       title: run.title ?? null,
       state: run.state ?? null,
-      nextStep: 'Tell the user the run has started, then check its progress with get-run using the runId.',
+      nextStep: runStartedNextStep(
+        request,
+        'the run has started',
+        'Tell the user the run has started, then check its progress with get-run using the runId.',
+      ),
     });
   },
 };
