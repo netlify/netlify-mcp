@@ -231,6 +231,13 @@ export function registerAgentRunApp(server: McpServer, request: Request): void {
   }, ({ runId, sessionId, refId, answers, skip }) => withLogging('netlify-answer-agent-run-question', async () => {
     const result = await sendRunAnswer({ runId, sessionId, refId, answers, skip }, request);
     if ('error' in result) return { isError: true, content: [{ type: 'text' as const, text: result.error }] };
-    return readRun(runId);
+    try {
+      return await readRun(runId);
+    } catch (err) {
+      if (err instanceof NetlifyUnauthError) throw err;
+      log.warn('re-read after a sent answer failed', { operation: 'netlify-answer-agent-run-question', err });
+      // No structuredContent: the card re-reads on its own. An error here would invite a second submit.
+      return { content: [{ type: 'text' as const, text: 'The answer was sent. The run could not be re-read; refresh to see its progress.' }] };
+    }
   }));
 }

@@ -235,6 +235,15 @@ test('the answer tool posts a skip', async () => {
   assert.deepEqual(apiCalls[0].body, { refId: 'ref-1', skipped: true });
 });
 
+test('a failed re-read after a sent answer is not an error and carries no card data', async () => {
+  snapshotStatus = 500;
+  const { body } = await call('netlify-answer-agent-run-question', { runId, sessionId: 'sess-1', refId: 'ref-1', skip: true });
+  assert.equal(body.result.isError, undefined);
+  assert.equal(body.result.structuredContent, undefined);
+  assert.match(body.result.content[0].text, /answer was sent/);
+  assert.equal(apiCalls[0].method, 'POST');
+});
+
 test('the answer tool rejects missing or conflicting answers without posting, and reports API failures', async () => {
   for (const args of [{}, { answers: ['A'], skip: true }]) {
     const { body } = await call('netlify-answer-agent-run-question', { runId, sessionId: 'sess-1', refId: 'ref-1', ...args });

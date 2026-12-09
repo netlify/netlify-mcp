@@ -28,6 +28,14 @@ export const agentRunHtml = String.raw`<!doctype html>
     li { margin: 4px 0; }
     .answer { white-space: pre-wrap; }
     .links { margin-top: 10px; font-size: 12px; }
+    #question { margin: 12px 0; display: grid; gap: 12px; }
+    .ask p { font-weight: 600; margin: 2px 0 6px; }
+    .option { display: flex; align-items: baseline; gap: 6px; margin: 4px 0; }
+    .option small { display: block; color: var(--color-text-secondary, GrayText); }
+    .option input[type="text"] { flex: 1; font: inherit; padding: 4px 6px; }
+    .form-error { color: #e5484d; font-size: 12px; margin: 0; }
+    .form-error:empty { display: none; }
+    .actions { display: flex; gap: 8px; }
   </style>
 </head>
 <body>
@@ -40,6 +48,7 @@ export const agentRunHtml = String.raw`<!doctype html>
     <p id="task"></p>
     <ol id="steps"></ol>
     <p id="answer" class="answer"></p>
+    <form id="question" hidden></form>
     <div id="links" class="links"></div>
   </main>
   <p id="link-error" role="status"></p>
@@ -49,7 +58,7 @@ export const agentRunHtml = String.raw`<!doctype html>
     const nodes = {
       title: $('#title'), project: $('#project'), badge: $('#badge'), status: $('#status'),
       notice: $('#notice'), body: $('#body'), task: $('#task'), steps: $('#steps'),
-      answer: $('#answer'), links: $('#links'), linkError: $('#link-error'), refresh: $('#refresh'),
+      answer: $('#answer'), question: $('#question'), links: $('#links'), linkError: $('#link-error'), refresh: $('#refresh'),
     };
     const MINUTE = 60 * 1000;
     const START_WINDOW = 5 * MINUTE;
@@ -60,6 +69,8 @@ export const agentRunHtml = String.raw`<!doctype html>
 
     let data, timer, ready = false, refreshing = false, nextId = 0;
     let stoppedOnError = null;
+    // The open question's form, kept while the same refId stays pending; answeredRef is the last refId we sent.
+    let form = null, answering = false, answeredRef = null;
     let windowStart = performance.now();
     const pending = new Map();
 
@@ -124,7 +135,7 @@ export const agentRunHtml = String.raw`<!doctype html>
       ready: run => ({
         label: 'Ready', tone: 'good',
         status: editsCode(run) && run.hasResultDiff === false ? 'No changes were made' : 'The run is ready.',
-        publish: editsCode(run),
+        publish: editsCode(run) && run.hasResultDiff !== false,
       }),
       failed: run => ({ label: 'Failed', tone: 'bad', status: run.failureReason || 'The run failed.' }),
       ended: () => ({ label: 'Ended', status: 'The run has ended.' }),
@@ -141,6 +152,103 @@ export const agentRunHtml = String.raw`<!doctype html>
         return step ? { delay: step[1] } : { paused: true };
       }
       return {};
+    }
+
+    function buildForm(asked) {
+      const controls = [], entries = [], parts = [];
+      const add = control => { controls.push(control); return control; };
+      const error = element('p', '', 'form-error');
+      const skip = add(element('button', 'Skip'));
+      skip.type = 'button';
+      skip.addEventListener('click', () => answer({ skip: true }));
+      const actions = element('div', '', 'actions');
+
+      if (asked.type !== 'question') {
+        parts.push(element('p', 'The run needs you to connect a service.'));
+        if (data.dashboardUrl) parts.push(link('Connect in Netlify ↗', data.dashboardUrl));
+      } else {
+        asked.questions.forEach((q, index) => {
+          const group = element('div', '', 'ask');
+          if (q.header) group.append(element('strong', q.header));
+          group.append(element('p', q.question));
+          const picks = q.options.map(option => {
+            const input = add(document.createElement('input'));
+            input.type = q.multiSelect ? 'checkbox' : 'radio';
+            input.name = 'q' + index;
+            const row = document.createElement('label');
+            row.className = 'option';
+            row.append(input, element('span', option.label));
+            if (option.description) row.append(element('small', option.description));
+            group.append(row);
+            return { input, label: option.label };
+          });
+          const other = add(document.createElement('input'));
+          other.type = 'text';
+          const row = document.createElement('label');
+          row.className = 'option';
+          row.append(element('span', 'Other'), other);
+          group.append(row);
+          entries.push({ multiSelect: q.multiSelect, picks, other });
+          parts.push(group);
+        });
+        if (entries.length) {
+          const submit = add(element('button', 'Submit'));
+          submit.type = 'submit';
+          actions.append(submit);
+        }
+      }
+      actions.append(skip);
+      parts.push(error, actions);
+
+      // One entry per question: a string, a list for multi-select, or null when left empty.
+      const collect = () => entries.map(({ multiSelect, picks, other }) => {
+        const chosen = picks.filter(pick => pick.input.checked).map(pick => pick.label);
+        const typed = other.value.trim();
+        if (multiSelect) return typed ? [...chosen, typed] : chosen.length ? chosen : null;
+        return typed || chosen[0] || null;
+      });
+      return { refId: asked.refId, sessionId: asked.sessionId, controls, error, parts, collect: entries.length ? collect : null };
+    }
+
+    function drawQuestion(run) {
+      const asked = run.stage === 'waiting' && run.question && run.question.refId !== answeredRef ? run.question : null;
+      if (!asked) {
+        form = null;
+        nodes.question.hidden = true;
+        nodes.question.replaceChildren();
+      } else if (form?.refId !== asked.refId) {
+        form = buildForm(asked);
+        nodes.question.hidden = false;
+        nodes.question.replaceChildren();
+        nodes.question.append(...form.parts);
+      }
+      setBusy();
+    }
+
+    async function answer(extra) {
+      if (!ready || !form || answering) return;
+      const current = form;
+      let refreshAfter = false;
+      answering = true;
+      clearTimeout(timer);
+      setBusy();
+      current.error.textContent = '';
+      try {
+        const result = await request('tools/call', {
+          name: 'netlify-answer-agent-run-question',
+          arguments: { runId: data.runId, sessionId: current.sessionId, refId: current.refId, ...extra },
+        });
+        if (result?.isError) render(result);
+        answeredRef = current.refId;
+        if (result?.structuredContent) render(result); else refreshAfter = true;
+      } catch (error) {
+        current.error.textContent = error.message;
+      } finally {
+        answering = false;
+        setBusy();
+        schedule();
+      }
+      if (refreshAfter) refresh();
     }
 
     function draw(state) {
@@ -163,6 +271,7 @@ export const agentRunHtml = String.raw`<!doctype html>
         nodes.steps.append(item);
       }
       nodes.answer.textContent = run.mode === 'ask' && run.stage === 'ready' ? run.answer || '' : '';
+      drawQuestion(run);
       nodes.links.replaceChildren();
       if (run.previewUrl) nodes.links.append(link('Open preview ↗', run.previewUrl));
       if (run.dashboardUrl && view.publish) nodes.links.append(link('Publish in Netlify ↗', run.dashboardUrl));
@@ -194,6 +303,7 @@ export const agentRunHtml = String.raw`<!doctype html>
     }
     function setBusy() {
       nodes.refresh.disabled = !ready || !data || refreshing;
+      if (form) for (const control of form.controls) control.disabled = answering || !ready;
     }
     async function refresh() {
       if (!ready || !data || refreshing) return;
@@ -210,6 +320,10 @@ export const agentRunHtml = String.raw`<!doctype html>
       }
     }
 
+    nodes.question.addEventListener('submit', event => {
+      event.preventDefault();
+      if (form?.collect) answer({ answers: form.collect() });
+    });
     nodes.refresh.addEventListener('click', () => {
       stoppedOnError = null;
       windowStart = performance.now();

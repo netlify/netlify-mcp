@@ -343,7 +343,10 @@ test('ready says "No changes were made" for change and create runs with no diff 
   for (const mode of ['change', 'create']) {
     const none = await open({ stage: 'ready', state: 'done', mode, hasResultDiff: false });
     assert.equal(view(none).status, 'No changes were made', mode);
+    assert.deepEqual(none.links.map(l => l.textContent), ['Open in Netlify ↗'], 'nothing to publish');
   }
+  const unknown = await open({ stage: 'ready', state: 'done', mode: 'change', hasResultDiff: null });
+  assert.ok(unknown.link('Publish in Netlify ↗'));
   assert.notEqual(view(await open({ stage: 'ready', state: 'done', mode: 'change', hasResultDiff: true })).status, 'No changes were made');
   assert.notEqual(view(await open({ stage: 'ready', state: 'done', mode: 'change', hasResultDiff: null })).status, 'No changes were made');
   assert.notEqual(view(await open({ stage: 'ready', state: 'done', mode: 'ask', hasResultDiff: false })).status, 'No changes were made');
@@ -388,4 +391,199 @@ test('links open through ui/open-link and a rejection is reported without stoppi
   live.link('Open in Netlify ↗').click();
   await live.reply({ error: { message: 'No' } });
   assert.deepEqual(live.delays(), [15000]);
+});
+
+const asking = (overrides: Record<string, unknown> = {}, refId = 'ref-1') => ({
+  stage: 'waiting', state: 'await_input',
+  question: {
+    sessionId: 'sess-1', refId, type: 'question',
+    questions: [
+      {
+        question: 'Which framework?', header: 'Framework', multiSelect: false,
+        options: [{ label: 'Astro', description: 'Static first' }, { label: 'Next', description: null }],
+      },
+      {
+        question: 'Which extras?', header: null, multiSelect: true,
+        options: [{ label: 'Tailwind', description: null }, { label: 'MDX', description: null }],
+      },
+      { question: 'Anything else?', header: null, multiSelect: false, options: [{ label: 'No', description: null }] },
+    ],
+  },
+  ...overrides,
+});
+
+function descendants(node: any, found: any[] = []): any[] {
+  for (const child of node.children ?? []) { found.push(child); descendants(child, found); }
+  return found;
+}
+// Option inputs and the Other field of each question, in render order.
+function fields(h: Host) {
+  const inputs = descendants(h.nodes.get('#question')).filter(node => node.type);
+  const buttons = inputs.filter(node => node.type === 'submit' || node.type === 'button');
+  return {
+    inputs: inputs.filter(node => node.type !== 'submit' && node.type !== 'button'),
+    submit: buttons.find(node => node.textContent === 'Submit'),
+    skip: buttons.find(node => node.textContent === 'Skip'),
+    all: inputs,
+  };
+}
+const sent = (h: Host) => plain(h.lastCall().params);
+const working = { structuredContent: card({ stage: 'working', state: 'running' }) };
+
+test('a pending question renders its header, text, options and descriptions with Other, Submit and Skip', async () => {
+  const h = await open(asking());
+  const form = h.nodes.get('#question');
+  assert.equal(form.hidden, false);
+  const text = h.text('#question');
+  for (const expected of ['Framework', 'Which framework?', 'Astro', 'Static first', 'Next', 'Which extras?', 'Tailwind', 'Anything else?', 'Other']) {
+    assert.ok(text.includes(expected), expected);
+  }
+  const { inputs, submit, skip } = fields(h);
+  assert.deepEqual(inputs.map(i => i.type), ['radio', 'radio', 'text', 'checkbox', 'checkbox', 'text', 'radio', 'text']);
+  assert.deepEqual(inputs.slice(0, 2).map(i => i.name), ['q0', 'q0']);
+  assert.ok(submit && skip);
+  const none = await open({ stage: 'working' });
+  assert.equal(none.nodes.get('#question').hidden, true);
+});
+
+test('single-select answers send the chosen label and null for questions left empty', async () => {
+  const h = await open(asking());
+  const { inputs } = fields(h);
+  inputs[1].checked = true;
+  h.nodes.get('#question').submit();
+  assert.equal(sent(h).name, 'netlify-answer-agent-run-question');
+  assert.deepEqual(sent(h).arguments, { runId: 'run-1', sessionId: 'sess-1', refId: 'ref-1', answers: ['Next', null, null] });
+  await h.reply({ result: working });
+  assert.equal(h.nodes.get('#question').hidden, true);
+  assert.equal(h.text('#badge'), 'Working');
+  assert.deepEqual(h.delays(), [15000], 'the schedule resumes');
+});
+
+test('multi-select answers send every checked label', async () => {
+  const h = await open(asking());
+  const { inputs } = fields(h);
+  inputs[3].checked = true;
+  inputs[4].checked = true;
+  h.nodes.get('#question').submit();
+  assert.deepEqual(sent(h).arguments.answers, [null, ['Tailwind', 'MDX'], null]);
+});
+
+test('Other text replaces a single-select choice and is appended to a multi-select list', async () => {
+  const h = await open(asking());
+  const { inputs } = fields(h);
+  inputs[0].checked = true;
+  inputs[2].value = '  Gatsby ';
+  inputs[3].checked = true;
+  inputs[5].value = 'Svelte';
+  inputs[7].value = 'Just this';
+  h.nodes.get('#question').submit();
+  assert.deepEqual(sent(h).arguments.answers, ['Gatsby', ['Tailwind', 'Svelte'], 'Just this']);
+
+  const only = await open(asking());
+  fields(only).inputs[5].value = 'Svelte';
+  only.nodes.get('#question').submit();
+  assert.deepEqual(sent(only).arguments.answers, [null, ['Svelte'], null]);
+});
+
+test('Skip sends skip: true with no answers', async () => {
+  const h = await open(asking());
+  fields(h).inputs[0].checked = true;
+  fields(h).skip.click();
+  assert.deepEqual(sent(h).arguments, { runId: 'run-1', sessionId: 'sess-1', refId: 'ref-1', skip: true });
+});
+
+test('any other question type shows the connect-a-service view with a link and Skip', async () => {
+  for (const type of ['authorization', 'setup_request']) {
+    const h = await open({
+      stage: 'waiting', state: 'await_input',
+      question: { sessionId: 'sess-1', refId: 'ref-9', type, questions: [] },
+    });
+    assert.match(h.text('#question'), /The run needs you to connect a service\./);
+    const { inputs, submit, skip } = fields(h);
+    assert.equal(inputs.length, 0);
+    assert.equal(submit, undefined);
+    const connect = h.link('Connect in Netlify ↗');
+    assert.equal(connect.href, 'https://app.netlify.com/projects/my-site/agent-runs/run-1');
+    connect.click();
+    assert.equal(h.messages.at(-1).method, 'ui/open-link');
+    assert.deepEqual(plain(h.messages.at(-1).params), { url: 'https://app.netlify.com/projects/my-site/agent-runs/run-1' });
+    skip.click();
+    assert.deepEqual(sent(h).arguments, { runId: 'run-1', sessionId: 'sess-1', refId: 'ref-9', skip: true });
+  }
+});
+
+test('the form is disabled while an answer is in flight and a second submit is ignored', async () => {
+  const h = await open(asking());
+  fields(h).inputs[0].checked = true;
+  h.nodes.get('#question').submit();
+  assert.ok(fields(h).all.every(control => control.disabled));
+  const count = h.messages.length;
+  h.nodes.get('#question').submit();
+  fields(h).skip.click();
+  assert.equal(h.messages.length, count);
+  await h.reply({ result: working });
+  assert.deepEqual(h.delays(), [15000]);
+});
+
+test('a failed answer shows the error beside the form and leaves it usable', async () => {
+  for (const failure of [
+    { error: { message: 'Access denied' } },
+    { result: { isError: true, content: [{ type: 'text', text: 'Failed to send the answer: nope' }] } },
+  ]) {
+    const h = await open(asking());
+    const before = fields(h);
+    before.inputs[1].checked = true;
+    h.nodes.get('#question').submit();
+    await h.reply(failure);
+    assert.match(h.text('#question'), /Access denied|Failed to send the answer: nope/);
+    const after = fields(h);
+    assert.ok(after.all.every(control => !control.disabled));
+    assert.equal(after.inputs[1], before.inputs[1], 'the same form, selections intact');
+    assert.equal(after.inputs[1].checked, true);
+    assert.deepEqual(h.delays(), [15000]);
+    h.nodes.get('#question').submit();
+    assert.deepEqual(sent(h).arguments.answers, ['Next', null, null]);
+    assert.doesNotMatch(h.text('#question'), /Access denied|nope/, 'the error clears on a new attempt');
+  }
+});
+
+test('a background refresh with the same pending question keeps what the user entered', async () => {
+  const h = await open(asking());
+  const first = fields(h);
+  first.inputs[1].checked = true;
+  first.inputs[5].value = 'Svelte';
+  await h.fire();
+  await h.reply({ result: { structuredContent: card(asking({ currentTask: 'Still waiting' })) } });
+  assert.equal(h.text('#task'), 'Still waiting');
+  const second = fields(h);
+  assert.deepEqual(second.inputs, first.inputs, 'the same controls');
+  assert.equal(second.inputs[1].checked, true);
+  assert.equal(second.inputs[5].value, 'Svelte');
+  h.nodes.get('#question').submit();
+  assert.deepEqual(sent(h).arguments.answers, ['Next', ['Svelte'], null]);
+});
+
+test('a different refId or a stage change replaces the form', async () => {
+  const h = await open(asking());
+  const first = fields(h);
+  first.inputs[1].checked = true;
+  await h.fire();
+  await h.reply({ result: { structuredContent: card(asking({}, 'ref-2')) } });
+  const second = fields(h);
+  assert.notEqual(second.inputs[1], first.inputs[1]);
+  assert.equal(second.inputs[1].checked, undefined);
+  await h.fire();
+  await h.reply({ result: working });
+  assert.equal(h.nodes.get('#question').hidden, true);
+  assert.equal(fields(h).all.length, 0);
+});
+
+test('an answer result without card data refreshes the run', async () => {
+  const h = await open(asking());
+  h.nodes.get('#question').submit();
+  await h.reply({ result: { content: [{ type: 'text', text: 'The answer was sent.' }] } });
+  assert.equal(h.lastCall().params.name, 'netlify-refresh-agent-run');
+  assert.equal(h.nodes.get('#question').hidden, true, 'no second submit is offered');
+  await h.reply({ result: working });
+  assert.equal(h.text('#badge'), 'Working');
 });
