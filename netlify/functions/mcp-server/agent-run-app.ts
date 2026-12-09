@@ -37,7 +37,6 @@ export interface RunCardData {
   mode: 'ask' | 'change' | 'create' | null;
   stage: RunStage;
   state: string | null;
-  previewState: string | null;
   hasResultDiff: boolean | null;
   currentTask: string | null;
   steps: Array<{ title: string; message: string }>;
@@ -127,7 +126,6 @@ export function toRunCardData(snapshot: NetlifyAgentRunnerSnapshotResponse): Run
     mode,
     stage,
     state,
-    previewState,
     hasResultDiff: typeof runner.has_result_diff === 'boolean' ? runner.has_result_diff : null,
     currentTask: runner.current_task ?? null,
     steps,

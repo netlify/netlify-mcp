@@ -50,8 +50,8 @@ export const agentRunHtml = String.raw`<!doctype html>
     <p id="answer" class="answer"></p>
     <form id="question" hidden></form>
     <div id="links" class="links"></div>
-    <div id="retry" hidden><button id="try-again" type="button">Try again</button><p id="retry-note" class="details"></p></div>
   </main>
+  <div id="retry" hidden><button id="try-again" type="button">Try again</button><p id="retry-note" class="details"></p></div>
   <p id="link-error" role="status"></p>
   </div>
   <script>
@@ -152,7 +152,6 @@ export const agentRunHtml = String.raw`<!doctype html>
       return node;
     }
 
-    // One entry per stage: the badge, the one-line status, and the links the stage shows.
     const editsCode = run => run.mode === 'change' || run.mode === 'create';
     const views = {
       starting: () => ({ label: 'Starting', status: 'The run is starting.' }),
@@ -168,7 +167,6 @@ export const agentRunHtml = String.raw`<!doctype html>
     };
     const didntStartView = { label: "Didn't start", tone: 'bad', status: "The run didn't start. Click Refresh to check again." };
 
-    // What the clock allows next: a delay, or no more automatic checks and why.
     function plan() {
       const elapsed = performance.now() - windowStart;
       const stage = data?.stage;

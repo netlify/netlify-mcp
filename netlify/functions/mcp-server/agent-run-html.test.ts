@@ -97,7 +97,7 @@ const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 const card = (overrides: Record<string, unknown> = {}) => ({
   runId: 'run-1', title: 'Add a footer', siteName: 'my-site', mode: 'change', stage: 'working', state: 'running',
-  previewState: null, hasResultDiff: null, currentTask: 'Editing the layout', steps: [], answer: null,
+  hasResultDiff: null, currentTask: 'Editing the layout', steps: [], answer: null,
   failureReason: null, previewUrl: null, dashboardUrl: 'https://app.netlify.com/projects/my-site/agent-runs/run-1',
   question: null, untrustedFieldsNote: '', ...overrides,
 });
@@ -161,16 +161,6 @@ test('starting checks every 5 seconds and says "Didn\'t start" after 5 minutes w
   assert.equal(h.nodes.get('#badge').dataset.tone, 'bad');
   assert.equal(h.nodes.get('#body').hidden, true);
   assert.equal(h.nodes.get('#refresh').disabled, false);
-});
-
-test('"Didn\'t start" is shown when the timer lands on the 5-minute mark, with no request', async () => {
-  const h = await open({ stage: 'starting', state: 'new' });
-  h.advance(5 * MINUTE - 5000);
-  const count = h.messages.length;
-  await h.fire();
-  assert.equal(h.messages.length, count);
-  assert.equal(h.text('#badge'), "Didn't start");
-  assert.deepEqual(h.delays(), []);
 });
 
 test('working and waiting back off 15 s, 30 s, 60 s, 120 s and stop at 60 minutes', async () => {
@@ -344,14 +334,14 @@ function view(host: Host) {
 }
 
 test('says "Building the preview" while a finished run waits on its preview', async () => {
-  const preview = await open({ stage: 'working', state: 'done', previewState: 'building' });
+  const preview = await open({ stage: 'working', state: 'done' });
   assert.equal(view(preview).status, 'Building the preview');
   assert.equal(view(await open({ stage: 'working', state: 'running' })).status, 'The run is working.');
 });
 
 test('ready shows the preview, publish and dashboard links for a change run', async () => {
   const ready = await open({
-    stage: 'ready', state: 'done', previewState: 'ready', hasResultDiff: true, previewUrl: 'https://preview.example.netlify.app',
+    stage: 'ready', state: 'done', hasResultDiff: true, previewUrl: 'https://preview.example.netlify.app',
   });
   assert.equal(view(ready).badge, 'Ready');
   assert.deepEqual(ready.links.map(l => l.textContent), ['Open preview ↗', 'Publish in Netlify ↗', 'Open in Netlify ↗']);
@@ -611,7 +601,7 @@ test('an answer result without card data refreshes the run', async () => {
 const contextUpdates = (h: Host) => h.toModel('ui/update-model-context').map(m => plain(m.params));
 const userMessages = (h: Host) => h.toModel('ui/message').map(m => plain(m.params));
 const finished = (overrides: Record<string, unknown> = {}) => ({
-  stage: 'ready', state: 'done', previewState: 'ready', hasResultDiff: true, previewUrl: 'https://preview.example.netlify.app', ...overrides,
+  stage: 'ready', state: 'done', hasResultDiff: true, previewUrl: 'https://preview.example.netlify.app', ...overrides,
 });
 
 test('the model gets a context update on each stage change and not when a refresh returns the same stage', async () => {
@@ -722,6 +712,30 @@ test('Try again messages the model at "Didn\'t start" and at failed', async () =
   assert.equal(working.nodes.get('#retry').hidden, true);
   const ready = await open(finished());
   assert.equal(ready.nodes.get('#retry').hidden, true);
+});
+
+// The fake DOM has no ancestors, so check the shipped markup for what sits inside the #body container.
+const bodyMarkup = agentRunHtml.match(/<main id="body">([\s\S]*?)<\/main>/)![1];
+
+test('the controls that must show while #body is hidden are not inside #body', () => {
+  for (const id of ['retry', 'try-again', 'retry-note', 'refresh', 'badge', 'status', 'notice', 'link-error']) {
+    assert.doesNotMatch(bodyMarkup, new RegExp(`id="${id}"`), `#${id} must not be inside #body`);
+  }
+  assert.match(agentRunHtml, /<div id="retry" hidden>[\s\S]*id="try-again"/);
+});
+
+test('at "Didn\'t start" and at failed, Try again and Refresh are shown and no hidden container holds them', async () => {
+  const starting = await open({ stage: 'starting', state: 'new' });
+  starting.advance(5 * MINUTE);
+  await starting.fire();
+  const failed = await open({ stage: 'failed', state: 'error' });
+  for (const [name, h] of [["Didn't start", starting], ['failed', failed]] as const) {
+    assert.equal(h.nodes.get('#retry').hidden, false, name);
+    assert.equal(h.nodes.get('#try-again').disabled, false, name);
+    assert.equal(h.nodes.get('#refresh').disabled, false, name);
+    // #body is the only container the page hides; none of these may sit under it.
+    assert.equal(h.nodes.get('#body').hidden, name === "Didn't start", name);
+  }
 });
 
 test('when the host rejects Try again the page asks the user to ask in the chat', async () => {

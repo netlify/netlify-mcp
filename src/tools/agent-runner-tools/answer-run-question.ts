@@ -19,14 +19,7 @@ const answerRunQuestionParamsSchema = z.object({
   instruction: z.string().optional().describe('Optional note to the agent when skipping.'),
 });
 
-export interface RunAnswerInput {
-  runId: string;
-  sessionId: string;
-  refId: string;
-  answers?: Array<string | string[] | null>;
-  skip?: boolean;
-  instruction?: string;
-}
+export type RunAnswerInput = z.infer<typeof answerRunQuestionParamsSchema>;
 
 // Shared by the answer-run-question domain tool and the run card's answer tool.
 export async function sendRunAnswer(
