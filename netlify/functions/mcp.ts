@@ -262,7 +262,12 @@ async function handleMCPPost(req: Request) {
     async () => {
       const server = new McpServer(
         { name: "netlify", version: getPackageVersion() },
-        { instructions: AGENT_RUNNER_INSTRUCTIONS },
+        {
+          instructions: AGENT_RUNNER_INSTRUCTIONS,
+          // This server never sends a list change, and advertising one makes
+          // clients hold a subscriptions/listen stream open waiting for it.
+          capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+        },
       );
       try {
         registerDeploymentsApp(server, req);
