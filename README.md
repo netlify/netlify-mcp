@@ -152,6 +152,27 @@ project with a running deploy, and verify the card updates through completion.
 Also check an empty project, a failed deploy, and the text fallback in a client
 without MCP Apps support.
 
+## Run card (hosted MCP)
+
+Start an Agent Runner run from an MCP Apps-compatible client, then ask to see its
+progress. The `netlify-open-agent-run` tool takes a `runId` and opens a card that
+follows the run: its stage (starting, working, waiting for you, ready, failed),
+the current task and the latest steps, a link to the preview once the preview has
+built, and a link to publish the change in Netlify. The replies from starting a
+run, sending a follow-up, and answering a question point the model at this tool,
+so the card appears without being asked for.
+
+The card checks the run on its own: every 5 seconds while the run is starting,
+then every 15 seconds, slowing to every 2 minutes as the run goes on. It pauses
+after an hour, and it pauses while the card is hidden and checks at once when
+shown again. The Refresh button checks again and starts a new hour of automatic
+updates. A run that hasn't started after 5 minutes shows as "Didn't start".
+
+When the run asks a question, answer it in the card. A request to connect a
+service shows a link to Netlify and a Skip button. Publishing and opening a pull
+request happen in Netlify for now; the card links to the run's page there.
+Clients without MCP Apps support receive the same text summary as `get-run`.
+
 ## Resources
 
 * [Model Context Protocol Documentation](https://modelcontextprotocol.org/docs)
