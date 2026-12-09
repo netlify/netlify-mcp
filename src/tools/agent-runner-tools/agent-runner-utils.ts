@@ -1,4 +1,4 @@
-import { authenticatedFetch, NetlifyApiError } from '../../utils/api-networking.js';
+import { authenticatedFetch, getAPIJSONResult, NetlifyApiError } from '../../utils/api-networking.js';
 import { log } from '../../../netlify/functions/mcp-server/logger.js';
 import type { NetlifyAgentRunnerSnapshotResponse } from '../../utils/api-types.js';
 
@@ -43,6 +43,21 @@ export function runStartedNextStep(request: Request | undefined, started: string
   if (!request) return localNextStep;
   return `Tell the user ${started}. To show live progress in the chat, call netlify-open-agent-run with the runId. Don't call get-run repeatedly in the same turn.`;
 }
+
+// A 404 comes back as NOT_FOUND_MESSAGE and other failures throw; a body that is not a snapshot
+// comes back as a string (or empty), so callers narrow it.
+export const fetchRunSnapshot = (runId: string, request: Request | undefined) =>
+  getAPIJSONResult<NetlifyAgentRunnerSnapshotResponse | string>(
+    `/api/v1/agent_runners/${encodeURIComponent(runId)}/snapshot`,
+    {},
+    {
+      failureCallback: (response) => {
+        if (response.status === 404) return NOT_FOUND_MESSAGE;
+        throw new NetlifyApiError(response.status);
+      },
+    },
+    request,
+  );
 
 type AgentRunnerWriteOperation = 'start-run' | 'follow-up-run' | 'answer-run-question';
 

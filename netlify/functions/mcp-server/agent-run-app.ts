@@ -1,11 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { getAPIJSONResult, NetlifyApiError, NetlifyUnauthError } from '../../../src/utils/api-networking.ts';
+import { NetlifyApiError, NetlifyUnauthError } from '../../../src/utils/api-networking.ts';
 import type { NetlifyAgentRunnerSnapshotResponse } from '../../../src/utils/api-types.ts';
 import { sendRunAnswer } from '../../../src/tools/agent-runner-tools/answer-run-question.ts';
 import {
-  NOT_FOUND_MESSAGE, runDashboardUrl, summarizeRun,
+  fetchRunSnapshot, NOT_FOUND_MESSAGE, runDashboardUrl, summarizeRun,
 } from '../../../src/tools/agent-runner-tools/agent-runner-utils.ts';
+import { withToolLogging } from './app-tool-logging.ts';
 import { agentRunHtml } from './agent-run-html.ts';
 import { log } from './logger.ts';
 
@@ -71,10 +72,29 @@ function toCardQuestions(type: string, payload: unknown[]): RunCardQuestion['que
   return questions;
 }
 
+const isOlderThan = (timestamp: string | undefined, ms: number, now: number): boolean => {
+  const time = timestamp ? Date.parse(timestamp) : NaN;
+  return Number.isFinite(time) && now - time > ms;
+};
+
 const toCardMode = (mode: string | undefined): RunCardData['mode'] =>
   mode === 'ask' ? 'ask' : mode === 'normal' ? 'change' : mode === 'create' ? 'create' : null;
 
-export function toRunCardData(snapshot: NetlifyAgentRunnerSnapshotResponse): RunCardData {
+const PREVIEW_GRACE_MS = 10 * 60 * 1000;
+const CARD_WORKING_STEP =
+  "The run card shows this run's progress and checks it by itself. It posts a message in the chat when the run finishes or fails, so tell the user they can follow it there, and don't call get-run in this turn. If no card appears in this chat, call get-run when the user asks about the run.";
+const CARD_QUESTION_STEP =
+  'The run is waiting on the user. The run card shows the question with a form, so tell the user to answer it there. If no card appears in this chat, ask the user these questions and call answer-run-question with sessionId and refId.';
+
+// get-run's summary, with the next step pointed at the card while the run is live.
+function cardSummary(snapshot: NetlifyAgentRunnerSnapshotResponse, card: RunCardData) {
+  const summary = summarizeRun(snapshot);
+  if (card.stage === 'starting' || card.stage === 'working') return { ...summary, nextStep: CARD_WORKING_STEP };
+  if (card.stage === 'waiting' && card.question?.type === 'question') return { ...summary, nextStep: CARD_QUESTION_STEP };
+  return summary;
+}
+
+export function toRunCardData(snapshot: NetlifyAgentRunnerSnapshotResponse, now: number = Date.now()): RunCardData {
   const runner = snapshot.agent_runner ?? {};
   const session = snapshot.sessions?.at(-1);
   const runId = runner.id ?? '';
@@ -84,11 +104,15 @@ export function toRunCardData(snapshot: NetlifyAgentRunnerSnapshotResponse): Run
   const previewState = runner.preview_state ?? null;
 
   let stage: RunStage;
+  let withoutPreview = false;
   let failureReason: string | null = session?.interrupt_reason ?? session?.credit_limit_exceeded_message ?? null;
   if (state === 'error' || state === 'interrupted' || state === 'cancelled') {
     stage = 'failed';
   } else if (state === 'await_input' && pending) {
     stage = 'waiting';
+  } else if (state === 'await_input') {
+    // Most likely just answered: the run has not started its next step yet.
+    stage = 'working';
   } else if (state === 'new') {
     stage = 'starting';
   } else if (state === 'running' || snapshot.activity_state === 'active') {
@@ -99,6 +123,10 @@ export function toRunCardData(snapshot: NetlifyAgentRunnerSnapshotResponse): Run
     } else if (previewState === 'error') {
       stage = 'failed';
       failureReason = 'The preview build failed.';
+    } else if (previewState === null && isOlderThan(runner.done_at, PREVIEW_GRACE_MS, now)) {
+      // preview_state stays null when no preview deploy was ever created.
+      stage = 'ready';
+      withoutPreview = true;
     } else {
       stage = 'working';
     }
@@ -108,7 +136,7 @@ export function toRunCardData(snapshot: NetlifyAgentRunnerSnapshotResponse): Run
   if (stage !== 'failed') failureReason = null;
 
   const rawPreviewUrl = runner.latest_session_deploy_url ?? session?.deploy_url ?? null;
-  const previewUrl = stage === 'ready' && runner.has_result_diff !== false && rawPreviewUrl?.startsWith('https://')
+  const previewUrl = stage === 'ready' && !withoutPreview && runner.has_result_diff !== false && rawPreviewUrl?.startsWith('https://')
     ? rawPreviewUrl : null;
 
   const steps = (Array.isArray(session?.steps) ? session.steps : [])
@@ -168,42 +196,16 @@ export function registerAgentRunApp(server: McpServer, request: Request): void {
     }],
   }));
 
-  const readSnapshot = async (runId: string) => {
-    const snapshot = await getAPIJSONResult<NetlifyAgentRunnerSnapshotResponse | string>(
-      `/api/v1/agent_runners/${encodeURIComponent(runId)}/snapshot`, {},
-      {
-        failureCallback: response => {
-          throw new NetlifyApiError(response.status, response.status === 404 ? NOT_FOUND_MESSAGE : undefined);
-        },
-      },
-      request,
-    );
-    if (!snapshot || typeof snapshot === 'string') throw new Error('Netlify returned an invalid run response. Please retry.');
-    return snapshot;
-  };
-
   const readRun = async (runId: string) => {
-    const snapshot = await readSnapshot(runId);
+    const snapshot = await fetchRunSnapshot(runId, request);
+    if (snapshot === NOT_FOUND_MESSAGE) throw new NetlifyApiError(404, NOT_FOUND_MESSAGE);
+    if (!snapshot || typeof snapshot === 'string') throw new Error('Netlify returned an invalid run response. Please retry.');
+    const card = toRunCardData(snapshot);
     return {
-      structuredContent: toRunCardData(snapshot) as unknown as Record<string, unknown>,
-      // Same text as get-run, for clients without card support.
-      content: [{ type: 'text' as const, text: JSON.stringify(summarizeRun(snapshot)) }],
+      structuredContent: card as unknown as Record<string, unknown>,
+      // The get-run text, for clients without card support, except where the card takes over the next step.
+      content: [{ type: 'text' as const, text: JSON.stringify(cardSummary(snapshot, card)) }],
     };
-  };
-
-  // Match the domain tools' failure severity, with the tool name as the operation.
-  const withLogging = async <T>(toolName: string, run: () => Promise<T>): Promise<T> => {
-    try {
-      return await run();
-    } catch (err) {
-      if (err instanceof NetlifyUnauthError) throw err;
-      if (err instanceof NetlifyApiError && err.status < 500) {
-        log.warn('tool operation client error', { operation: toolName, toolName, status: err.status });
-      } else {
-        log.error('tool operation failed', { operation: toolName, toolName, err });
-      }
-      throw err;
-    }
   };
 
   server.registerTool('netlify-open-agent-run', {
@@ -212,21 +214,21 @@ export function registerAgentRunApp(server: McpServer, request: Request): void {
     inputSchema: readInputSchema,
     annotations: readAnnotations,
     _meta: { ui: { resourceUri: RESOURCE_URI } },
-  }, ({ runId }) => withLogging('netlify-open-agent-run', () => readRun(runId)));
+  }, ({ runId }) => withToolLogging('netlify-open-agent-run', () => readRun(runId)));
 
   server.registerTool('netlify-refresh-agent-run', {
-    description: 'Refresh the run card with the current state of the run. Read-only.',
+    description: "Used by the run card to update itself. In the chat, use get-run instead. Read-only.",
     inputSchema: readInputSchema,
     annotations: readAnnotations,
     _meta: { ui: { visibility: ['app'] } },
-  }, ({ runId }) => withLogging('netlify-refresh-agent-run', () => readRun(runId)));
+  }, ({ runId }) => withToolLogging('netlify-refresh-agent-run', () => readRun(runId)));
 
   server.registerTool('netlify-answer-agent-run-question', {
-    description: "Send the user's answers to the question the run is waiting on, or skip it, then return the refreshed run card data.",
+    description: "Used by the run card's question form. In the chat, use answer-run-question instead.",
     inputSchema: answerInputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     _meta: { ui: { visibility: ['app'] } },
-  }, ({ runId, sessionId, refId, answers, skip }) => withLogging('netlify-answer-agent-run-question', async () => {
+  }, ({ runId, sessionId, refId, answers, skip }) => withToolLogging('netlify-answer-agent-run-question', async () => {
     const result = await sendRunAnswer({ runId, sessionId, refId, answers, skip }, request);
     if ('error' in result) return { isError: true, content: [{ type: 'text' as const, text: result.error }] };
     try {

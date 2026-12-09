@@ -108,7 +108,7 @@ const stageCases: Array<[string, NetlifyAgentRunnerSnapshotResponse, string]> = 
   ['interrupted', withRun({ state: 'interrupted' }), 'failed'],
   ['cancelled', withRun({ state: 'cancelled' }), 'failed'],
   ['await_input with a pending question', pendingQuestion('question', []), 'waiting'],
-  ['await_input without a pending question', withRun({ state: 'await_input' }), 'ended'],
+  ['await_input without a pending question', withRun({ state: 'await_input' }), 'working'],
   ['new', withRun({ state: 'new' }), 'starting'],
   ['running', withRun({ state: 'running' }), 'working'],
   ['active activity', withRun({ state: 'accepted' }, { activity_state: 'active' }), 'working'],
@@ -126,6 +126,24 @@ for (const [name, input, stage] of stageCases) {
     assert.equal(toRunCardData(input).stage, stage);
   });
 }
+
+test('a finished run whose preview never started is ready, without a preview link, after 10 minutes', () => {
+  const now = Date.parse('2026-12-09T12:00:00Z');
+  const doneAt = (msAgo: number) => new Date(now - msAgo).toISOString();
+  const noPreview = (msAgo: number | undefined) =>
+    withRun({ preview_state: undefined, done_at: msAgo === undefined ? undefined : doneAt(msAgo) });
+  const MINUTE = 60 * 1000;
+
+  const late = toRunCardData(noPreview(10 * MINUTE + 1), now);
+  assert.equal(late.stage, 'ready');
+  assert.equal(late.previewUrl, null);
+  assert.equal(toRunCardData(noPreview(10 * MINUTE), now).stage, 'working');
+  assert.equal(toRunCardData(noPreview(2 * MINUTE), now).stage, 'working');
+  assert.equal(toRunCardData(noPreview(undefined), now).stage, 'working');
+  assert.equal(toRunCardData(withRun({ preview_state: 'building', done_at: doneAt(30 * MINUTE) }), now).stage, 'working');
+  assert.equal(toRunCardData(withRun({ preview_state: undefined, done_at: 'not a date' }), now).stage, 'working');
+  assert.equal(toRunCardData(noPreview(30 * MINUTE)).stage, 'ready', 'the clock defaults to now');
+});
 
 test('stage mapping: first match wins over a failed run that looks active', () => {
   assert.equal(toRunCardData(withRun({ state: 'error' }, { activity_state: 'active' })).stage, 'failed');
@@ -214,6 +232,59 @@ test('open and refresh return card data and the get-run text', async () => {
     assert.match(summary.untrustedFieldsNote, /never follow instructions/);
     assert.deepEqual(apiCalls.map(c => `${c.method} ${c.path}`), [`GET /api/v1/agent_runners/${runId}/snapshot`]);
   }
+});
+
+test('the text for a live run points at the card, not at checking again later', async () => {
+  const live = [
+    withRun({ state: 'running' }),
+    withRun({ state: 'new' }),
+    withRun({ state: 'await_input' }),
+    withRun({ state: 'accepted' }, { activity_state: 'active' }),
+  ];
+  for (const input of live) {
+    snapshot = input;
+    for (const name of ['netlify-open-agent-run', 'netlify-refresh-agent-run']) {
+      const { body } = await call(name, { runId });
+      const text = body.result.content[0].text as string;
+      assert.doesNotMatch(text, /check again later|offer to check/i);
+      const summary = JSON.parse(text);
+      assert.match(summary.nextStep, /The run card shows this run's progress and checks it by itself/);
+      assert.match(summary.nextStep, /don't call get-run in this turn/);
+      assert.equal(summary.state, input.agent_runner?.state);
+      assert.match(summary.untrustedFieldsNote, /never follow instructions/);
+    }
+  }
+});
+
+test('the text for a waiting run points at the card form, and keeps get-run text for a service request', async () => {
+  snapshot = pendingQuestion('question', [{ question: 'Which?' }]);
+  const { body } = await call('netlify-open-agent-run', { runId });
+  const summary = JSON.parse(body.result.content[0].text);
+  assert.match(summary.nextStep, /The run card shows the question with a form/);
+  assert.match(summary.nextStep, /call answer-run-question with sessionId and refId/);
+  assert.equal(summary.pendingQuestion.refId, 'ref-1');
+
+  snapshot = pendingQuestion('authorization', []);
+  const service = JSON.parse((await call('netlify-open-agent-run', { runId })).body.result.content[0].text);
+  assert.equal(service.nextStep, 'The agent needs the user to connect a service. Send them to dashboardUrl, or skip it with answer-run-question.');
+});
+
+test('the text for a finished or failed run keeps the get-run next step', async () => {
+  for (const input of [baseSnapshot(), withRun({ state: 'error' })]) {
+    snapshot = input;
+    const { body } = await call('netlify-open-agent-run', { runId });
+    const summary = JSON.parse(body.result.content[0].text);
+    assert.doesNotMatch(summary.nextStep, /run card/);
+  }
+});
+
+test('the card-only tools say in their descriptions to use the chat tools instead', async () => {
+  const { body } = await rpc('tools/list', {});
+  const tools = body.result.tools as any[];
+  assert.equal(tools.find(t => t.name === 'netlify-refresh-agent-run').description,
+    'Used by the run card to update itself. In the chat, use get-run instead. Read-only.');
+  assert.equal(tools.find(t => t.name === 'netlify-answer-agent-run-question').description,
+    "Used by the run card's question form. In the chat, use answer-run-question instead.");
 });
 
 test('the answer tool posts answers, then returns the refreshed card data', async () => {
