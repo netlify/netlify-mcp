@@ -131,6 +131,12 @@ test('stage mapping: first match wins over a failed run that looks active', () =
   assert.equal(toRunCardData(withRun({ state: 'error' }, { activity_state: 'active' })).stage, 'failed');
 });
 
+test('hasResultDiff mirrors the run and is null when unknown', () => {
+  assert.equal(toRunCardData(baseSnapshot()).hasResultDiff, true);
+  assert.equal(toRunCardData(withRun({ has_result_diff: false })).hasResultDiff, false);
+  assert.equal(toRunCardData(withRun({ has_result_diff: undefined })).hasResultDiff, null);
+});
+
 test('card data carries preview, failure and answer fields for the matching stages only', () => {
   const ready = toRunCardData(baseSnapshot());
   assert.equal(ready.previewUrl, previewUrl);
