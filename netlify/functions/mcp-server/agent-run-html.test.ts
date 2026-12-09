@@ -690,6 +690,9 @@ test('Try again messages the model at "Didn\'t start" and at failed', async () =
   starting.advance(5 * MINUTE);
   await starting.fire();
   assert.equal(starting.nodes.get('#retry').hidden, false);
+  assert.equal(starting.nodes.get('#try-again').disabled, false);
+  assert.equal(starting.nodes.get('#refresh').disabled, false);
+  assert.equal(starting.nodes.get('#body').hidden, true);
   starting.nodes.get('#try-again').click();
   assert.deepEqual(plain(starting.messages.at(-1).params), {
     role: 'user',
@@ -701,6 +704,9 @@ test('Try again messages the model at "Didn\'t start" and at failed', async () =
 
   const failed = await open({ stage: 'failed', state: 'error', failureReason: 'The preview build failed.' });
   assert.equal(failed.nodes.get('#retry').hidden, false);
+  assert.equal(failed.nodes.get('#try-again').disabled, false);
+  assert.equal(failed.nodes.get('#refresh').disabled, false);
+  assert.equal(failed.nodes.get('#body').hidden, false);
   failed.nodes.get('#try-again').click();
   assert.equal(failed.messages.at(-1).method, 'ui/message');
   assert.equal(
@@ -722,20 +728,6 @@ test('the controls that must show while #body is hidden are not inside #body', (
     assert.doesNotMatch(bodyMarkup, new RegExp(`id="${id}"`), `#${id} must not be inside #body`);
   }
   assert.match(agentRunHtml, /<div id="retry" hidden>[\s\S]*id="try-again"/);
-});
-
-test('at "Didn\'t start" and at failed, Try again and Refresh are shown and no hidden container holds them', async () => {
-  const starting = await open({ stage: 'starting', state: 'new' });
-  starting.advance(5 * MINUTE);
-  await starting.fire();
-  const failed = await open({ stage: 'failed', state: 'error' });
-  for (const [name, h] of [["Didn't start", starting], ['failed', failed]] as const) {
-    assert.equal(h.nodes.get('#retry').hidden, false, name);
-    assert.equal(h.nodes.get('#try-again').disabled, false, name);
-    assert.equal(h.nodes.get('#refresh').disabled, false, name);
-    // #body is the only container the page hides; none of these may sit under it.
-    assert.equal(h.nodes.get('#body').hidden, name === "Didn't start", name);
-  }
 });
 
 test('when the host rejects Try again the page asks the user to ask in the chat', async () => {
