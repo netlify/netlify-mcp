@@ -26,7 +26,23 @@ function host() {
     if (tag === 'a') links.push(node);
     return node;
   };
-  const parent = { postMessage: (message: any) => messages.push(message) };
+  // The model-facing host requests are answered at once (or rejected, for the methods in `rejected`).
+  const rejected = new Set<string>();
+  const modelRequests = ['ui/update-model-context', 'ui/message'];
+  const parent = {
+    postMessage(message: any) {
+      messages.push(message);
+      if (modelRequests.includes(message.method) && message.id !== undefined) {
+        Promise.resolve().then(() => listeners.message({
+          source: parent,
+          data: {
+            jsonrpc: '2.0', id: message.id,
+            ...(rejected.has(message.method) ? { error: { message: 'denied' } } : { result: {} }),
+          },
+        }));
+      }
+    },
+  };
   const document = {
     hidden: false, body: { offsetHeight: 200 }, createElement: element,
     querySelector(selector: string) {
@@ -47,7 +63,8 @@ function host() {
   });
   const textOf = (node: any): string => node.textContent + (node.children ?? []).map(textOf).join('');
   return {
-    messages, document, nodes, links,
+    messages, document, nodes, links, rejected,
+    toModel: (method: string) => messages.filter(m => m.method === method),
     advance: (milliseconds: number) => { now += milliseconds; },
     // Only meaningful while no request is in flight: requests hold their own timeout timer.
     delays: () => [...timers.values()].map(t => t.delay),
@@ -67,7 +84,10 @@ function host() {
       await new Promise(setImmediate);
     },
     lastCall: () => messages.findLast(m => m.method === 'tools/call'),
-    async reply(data: any) { await this.send({ id: messages.at(-1).id, ...data }); },
+    async reply(data: any) {
+      const target = messages.findLast(m => m.id !== undefined && !modelRequests.includes(m.method));
+      await this.send({ id: target.id, ...data });
+    },
     visibility(hidden: boolean) { document.hidden = hidden; listeners.visibilitychange({}); },
   };
 }
@@ -586,4 +606,166 @@ test('an answer result without card data refreshes the run', async () => {
   assert.equal(h.nodes.get('#question').hidden, true, 'no second submit is offered');
   await h.reply({ result: working });
   assert.equal(h.text('#badge'), 'Working');
+});
+
+const contextUpdates = (h: Host) => h.toModel('ui/update-model-context').map(m => plain(m.params));
+const userMessages = (h: Host) => h.toModel('ui/message').map(m => plain(m.params));
+const finished = (overrides: Record<string, unknown> = {}) => ({
+  stage: 'ready', state: 'done', previewState: 'ready', hasResultDiff: true, previewUrl: 'https://preview.example.netlify.app', ...overrides,
+});
+
+test('the model gets a context update on each stage change and not when a refresh returns the same stage', async () => {
+  const h = await open();
+  assert.deepEqual(contextUpdates(h), [{
+    structuredContent: { netlifyAgentRun: {
+      runId: 'run-1', stage: 'working', state: 'running', previewUrl: null,
+      dashboardUrl: 'https://app.netlify.com/projects/my-site/agent-runs/run-1',
+    } },
+    content: [{ type: 'text', text: 'Netlify Agent Runner run run-1 is working.' }],
+  }]);
+  await h.fire();
+  await h.reply({ result: result({ currentTask: 'Something new' }) });
+  assert.equal(contextUpdates(h).length, 1);
+  await h.fire();
+  await h.reply({ result: result({ stage: 'waiting', state: 'await_input' }) });
+  assert.equal(contextUpdates(h).length, 2);
+  assert.equal(contextUpdates(h)[1].structuredContent.netlifyAgentRun.stage, 'waiting');
+  assert.equal(contextUpdates(h)[1].content[0].text, 'Netlify Agent Runner run run-1 is waiting.');
+});
+
+test('a working to ready transition sends one message to the model, with the preview link when there is one', async () => {
+  const h = await open();
+  await h.fire();
+  await h.reply({ result: result(finished()) });
+  assert.deepEqual(userMessages(h), [{
+    role: 'user',
+    content: {
+      type: 'text',
+      text: "The Netlify Agent Runner run run-1 has finished. Preview: https://preview.example.netlify.app. Check it with get-run and tell me what's next.",
+    },
+  }]);
+  assert.equal(contextUpdates(h).at(-1).structuredContent.netlifyAgentRun.stage, 'ready');
+
+  const none = await open();
+  await none.fire();
+  await none.reply({ result: result(finished({ previewUrl: null, hasResultDiff: false })) });
+  assert.equal(userMessages(none)[0].content.text, "The Netlify Agent Runner run run-1 has finished. Check it with get-run and tell me what's next.");
+});
+
+test('a card that first renders an already-ready run sends no message, and a second ready render sends none', async () => {
+  const first = await open(finished());
+  assert.equal(userMessages(first).length, 0);
+  assert.equal(contextUpdates(first).length, 1);
+  await first.send({ method: 'ui/notifications/tool-result', params: result(finished()) });
+  assert.equal(userMessages(first).length, 0);
+
+  const h = await open();
+  await h.send({ method: 'ui/notifications/tool-result', params: result(finished()) });
+  await h.send({ method: 'ui/notifications/tool-result', params: result(finished({ currentTask: 'More' })) });
+  assert.equal(userMessages(h).length, 1);
+  await h.send({ method: 'ui/notifications/tool-result', params: result({ stage: 'working' }) });
+  await h.send({ method: 'ui/notifications/tool-result', params: result(finished()) });
+  assert.equal(userMessages(h).length, 1, 'once per card');
+});
+
+test('a rejected context update or ready message changes nothing visible and does not stop checks', async () => {
+  const h = host();
+  h.rejected.add('ui/update-model-context');
+  h.rejected.add('ui/message');
+  await h.send({ id: h.messages[0].id, result: {} });
+  await h.send({ method: 'ui/notifications/tool-result', params: result() });
+  assert.equal(h.text('#notice'), '');
+  assert.equal(h.text('#link-error'), '');
+  assert.deepEqual(h.delays(), [15000]);
+  await h.fire();
+  await h.reply({ result: result(finished()) });
+  assert.equal(userMessages(h).length, 1);
+  assert.equal(h.text('#badge'), 'Ready');
+  assert.equal(h.text('#notice'), '');
+  assert.equal(h.text('#link-error'), '');
+  assert.equal(h.text('#retry-note'), '');
+
+  const live = host();
+  live.rejected.add('ui/update-model-context');
+  await live.send({ id: live.messages[0].id, result: {} });
+  await live.send({ method: 'ui/notifications/tool-result', params: result() });
+  await live.fire();
+  await live.reply({ result: result({ stage: 'waiting', state: 'await_input' }) });
+  assert.deepEqual(live.delays(), [15000]);
+});
+
+test('Try again messages the model at "Didn\'t start" and at failed', async () => {
+  const starting = await open({ stage: 'starting', state: 'new' });
+  assert.equal(starting.nodes.get('#retry').hidden, true);
+  starting.advance(5 * MINUTE);
+  await starting.fire();
+  assert.equal(starting.nodes.get('#retry').hidden, false);
+  starting.nodes.get('#try-again').click();
+  assert.deepEqual(plain(starting.messages.at(-1).params), {
+    role: 'user',
+    content: { type: 'text', text: "The Netlify Agent Runner run run-1 didn't start. Check it with get-run, then start it again." },
+  });
+  assert.equal(starting.messages.at(-1).method, 'ui/message');
+  await new Promise(setImmediate);
+  assert.equal(starting.text('#retry-note'), '');
+
+  const failed = await open({ stage: 'failed', state: 'error', failureReason: 'The preview build failed.' });
+  assert.equal(failed.nodes.get('#retry').hidden, false);
+  failed.nodes.get('#try-again').click();
+  assert.equal(failed.messages.at(-1).method, 'ui/message');
+  assert.equal(
+    failed.messages.at(-1).params.content.text,
+    'The Netlify Agent Runner run run-1 failed. Check it with get-run, then start it again.',
+  );
+
+  const working = await open();
+  assert.equal(working.nodes.get('#retry').hidden, true);
+  const ready = await open(finished());
+  assert.equal(ready.nodes.get('#retry').hidden, true);
+});
+
+test('when the host rejects Try again the page asks the user to ask in the chat', async () => {
+  const h = host();
+  h.rejected.add('ui/message');
+  await h.send({ id: h.messages[0].id, result: {} });
+  await h.send({ method: 'ui/notifications/tool-result', params: result({ stage: 'failed', state: 'error' }) });
+  h.nodes.get('#try-again').click();
+  await new Promise(setImmediate);
+  assert.equal(h.text('#retry-note'), 'Ask me in the chat to try again.');
+  assert.equal(h.nodes.get('#try-again').disabled, false);
+});
+
+test('run text never reaches the model', async () => {
+  const marker = 'MARKER-7f3a9c';
+  const tainted = {
+    currentTask: marker + ' task', answer: marker + ' answer', failureReason: marker + ' reason',
+    steps: [{ title: marker + ' title', message: marker + ' message' }],
+    title: marker + ' title', siteName: marker + ' site',
+    question: {
+      sessionId: 'sess-1', refId: 'ref-1', type: 'question',
+      questions: [{ question: marker + ' question', header: marker + ' header', multiSelect: false, options: [{ label: marker + ' option', description: marker + ' description' }] }],
+    },
+  };
+  const h = await open({ ...tainted, stage: 'waiting', state: 'await_input' });
+  for (const next of [
+    { stage: 'working', state: 'running' },
+    finished({ mode: 'ask' }),
+    { stage: 'failed', state: 'error' },
+  ]) {
+    await h.send({ method: 'ui/notifications/tool-result', params: result({ ...tainted, ...next }) });
+  }
+  h.nodes.get('#try-again').click();
+  const sentToModel = [...contextUpdates(h), ...userMessages(h)];
+  assert.ok(sentToModel.length >= 5);
+  assert.ok(h.text('#task').includes(marker), 'the card itself still shows it');
+  assert.doesNotMatch(JSON.stringify(sentToModel), new RegExp(marker));
+});
+
+test('teardown stops further model messages', async () => {
+  const h = await open();
+  await h.send({ id: 99, method: 'ui/resource-teardown', params: {} });
+  const count = h.messages.length;
+  await h.send({ method: 'ui/notifications/tool-result', params: result(finished()) });
+  h.nodes.get('#try-again').click();
+  assert.equal(h.messages.length, count);
 });

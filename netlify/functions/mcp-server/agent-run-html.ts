@@ -50,6 +50,7 @@ export const agentRunHtml = String.raw`<!doctype html>
     <p id="answer" class="answer"></p>
     <form id="question" hidden></form>
     <div id="links" class="links"></div>
+    <div id="retry" hidden><button id="try-again" type="button">Try again</button><p id="retry-note" class="details"></p></div>
   </main>
   <p id="link-error" role="status"></p>
   </div>
@@ -59,6 +60,7 @@ export const agentRunHtml = String.raw`<!doctype html>
       title: $('#title'), project: $('#project'), badge: $('#badge'), status: $('#status'),
       notice: $('#notice'), body: $('#body'), task: $('#task'), steps: $('#steps'),
       answer: $('#answer'), question: $('#question'), links: $('#links'), linkError: $('#link-error'), refresh: $('#refresh'),
+      retry: $('#retry'), tryAgain: $('#try-again'), retryNote: $('#retry-note'),
     };
     const MINUTE = 60 * 1000;
     const START_WINDOW = 5 * MINUTE;
@@ -72,6 +74,7 @@ export const agentRunHtml = String.raw`<!doctype html>
     // The open question's form, kept while the same refId stays pending; answeredRef is the last refId we sent.
     let form = null, answering = false, answeredRef = null;
     let windowStart = performance.now();
+    let lastStage = null, readyMessaged = false;
     const pending = new Map();
 
     // The small standard MCP Apps bridge; all authenticated reads go through the host.
@@ -104,6 +107,29 @@ export const agentRunHtml = String.raw`<!doctype html>
         try { render(message.params); } catch (error) { showError(error); }
       }
     });
+
+    // Fire-and-forget. Only fixed text and the run's ids, stage and links go to the model, never the run agent's own text.
+    function tell(method, params) {
+      if (ready) request(method, params).catch(() => {});
+    }
+    function inform(run) {
+      if (run.stage === lastStage) return;
+      const previous = lastStage;
+      lastStage = run.stage;
+      tell('ui/update-model-context', {
+        structuredContent: { netlifyAgentRun: {
+          runId: run.runId, stage: run.stage, state: run.state, previewUrl: run.previewUrl, dashboardUrl: run.dashboardUrl,
+        } },
+        content: [{ type: 'text', text: 'Netlify Agent Runner run ' + run.runId + ' is ' + run.stage + '.' }],
+      });
+      if (run.stage === 'ready' && previous && !readyMessaged) {
+        readyMessaged = true;
+        tell('ui/message', { role: 'user', content: { type: 'text', text:
+          'The Netlify Agent Runner run ' + run.runId + ' has finished.' +
+          (run.previewUrl ? ' Preview: ' + run.previewUrl + '.' : '') +
+          " Check it with get-run and tell me what's next." } });
+      }
+    }
 
     function element(tag, text, className) {
       const node = document.createElement(tag);
@@ -276,6 +302,8 @@ export const agentRunHtml = String.raw`<!doctype html>
       if (run.previewUrl) nodes.links.append(link('Open preview ↗', run.previewUrl));
       if (run.dashboardUrl && view.publish) nodes.links.append(link('Publish in Netlify ↗', run.dashboardUrl));
       if (run.dashboardUrl) nodes.links.append(link('Open in Netlify ↗', run.dashboardUrl));
+      nodes.retry.hidden = !(state.didntStart || run.stage === 'failed');
+      if (nodes.retry.hidden) nodes.retryNote.textContent = '';
     }
 
     function schedule() {
@@ -298,6 +326,7 @@ export const agentRunHtml = String.raw`<!doctype html>
       if (result?.isError) throw new Error(result.content?.find(item => item.type === 'text')?.text || 'Please retry.');
       if (!result?.structuredContent) return;
       data = result.structuredContent;
+      inform(data);
       setBusy();
       schedule();
     }
@@ -323,6 +352,20 @@ export const agentRunHtml = String.raw`<!doctype html>
     nodes.question.addEventListener('submit', event => {
       event.preventDefault();
       if (form?.collect) answer({ answers: form.collect() });
+    });
+    nodes.tryAgain.addEventListener('click', async () => {
+      if (!ready || !data) return;
+      const what = data.stage === 'failed' ? 'failed' : "didn't start";
+      nodes.retryNote.textContent = '';
+      nodes.tryAgain.disabled = true;
+      try {
+        await request('ui/message', { role: 'user', content: { type: 'text', text:
+          'The Netlify Agent Runner run ' + data.runId + ' ' + what + '. Check it with get-run, then start it again.' } });
+      } catch {
+        nodes.retryNote.textContent = 'Ask me in the chat to try again.';
+      } finally {
+        nodes.tryAgain.disabled = false;
+      }
     });
     nodes.refresh.addEventListener('click', () => {
       stoppedOnError = null;
