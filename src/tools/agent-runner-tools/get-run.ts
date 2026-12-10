@@ -1,8 +1,6 @@
 import { z } from 'zod';
-import { getAPIJSONResult, NetlifyApiError } from '../../utils/api-networking.js';
-import type { NetlifyAgentRunnerSnapshotResponse } from '../../utils/api-types.js';
 import type { DomainTool } from '../types.js';
-import { NOT_FOUND_MESSAGE, summarizeRun, UNTRUSTED_FIELDS_NOTE } from './agent-runner-utils.js';
+import { fetchRunSnapshot, summarizeRun, UNTRUSTED_FIELDS_NOTE } from './agent-runner-utils.js';
 
 const getRunParamsSchema = z.object({
   runId: z.string().describe('Id of the Agent Runner run, as returned by start-run or list-runs.'),
@@ -19,19 +17,7 @@ export const getRunDomainTool: DomainTool<typeof getRunParamsSchema> = {
     idempotentHint: true,
   },
   cb: async ({ runId }, { request }) => {
-    const snapshot = await getAPIJSONResult<NetlifyAgentRunnerSnapshotResponse | string>(
-      `/api/v1/agent_runners/${encodeURIComponent(runId)}/snapshot`,
-      {},
-      {
-        failureCallback: (response) => {
-          if (response.status === 404) {
-            return NOT_FOUND_MESSAGE;
-          }
-          throw new NetlifyApiError(response.status);
-        },
-      },
-      request,
-    );
+    const snapshot = await fetchRunSnapshot(runId, request);
 
     if (!snapshot || typeof snapshot === 'string') {
       return snapshot || 'Failed to get the run';

@@ -19,6 +19,7 @@ import { systemLogForwarder } from "./mcp-server/system-log-forwarder.ts";
 import { installProcessGuards } from "./mcp-server/process-guards.ts";
 import { registerEventMethods } from "./mcp-server/events/methods.ts";
 import { registerDeploymentsApp } from "./mcp-server/deployments-app.ts";
+import { registerAgentRunApp } from "./mcp-server/agent-run-app.ts";
 // `import type`, not a value import: these are type-only exports, so a value
 // import survives type-stripping and fails to resolve at load time. Netlify's
 // bundler erases it in a real deploy, which is why this was invisible — but it
@@ -273,6 +274,11 @@ async function handleMCPPost(req: Request) {
         registerDeploymentsApp(server, req);
       } catch (error) {
         log.error('Failed to register deployments app', { err: error });
+      }
+      try {
+        registerAgentRunApp(server, req);
+      } catch (error) {
+        log.error('Failed to register agent run app', { err: error });
       }
 
       await registerCodingContextTool(server, {

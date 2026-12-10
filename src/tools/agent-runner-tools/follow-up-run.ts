@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { NetlifyAgentRunnerSessionResponse } from '../../utils/api-types.js';
 import type { DomainTool } from '../types.js';
-import { CREDITS_NOTE, FOLLOW_UP_CONTEXT_NOTE, postAgentRunnerJson } from './agent-runner-utils.js';
+import { CREDITS_NOTE, FOLLOW_UP_CONTEXT_NOTE, postAgentRunnerJson, runStartedNextStep } from './agent-runner-utils.js';
 
 const followUpRunParamsSchema = z.object({
   runId: z.string().describe('Id of the run to continue, from start-run or list-runs.'),
@@ -45,7 +45,11 @@ export const followUpRunDomainTool: DomainTool<typeof followUpRunParamsSchema> =
       runId,
       sessionId: session.id ?? null,
       state: session.state ?? null,
-      nextStep: 'Tell the user the follow-up has started, then check its progress with get-run using the runId.',
+      nextStep: runStartedNextStep(
+        request,
+        'the follow-up has started',
+        'Tell the user the follow-up has started, then check its progress with get-run using the runId.',
+      ),
     });
   },
 };
