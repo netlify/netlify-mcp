@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.24.0](https://github.com/netlify/netlify-mcp/compare/mcp-v1.23.0...mcp-v1.24.0) (2026-12-09)
+
+
+### Features
+
+* add a Netlify Server that serves the v2 function routes ([#126](https://github.com/netlify/netlify-mcp/issues/126)) ([bbe41b7](https://github.com/netlify/netlify-mcp/commit/bbe41b74435ddcca184f65796c76e3be2357aa51))
+
+
+### Bug Fixes
+
+* **deps:** update dependency @netlify/blobs to ^11.1.12 ([#120](https://github.com/netlify/netlify-mcp/issues/120)) ([a296b02](https://github.com/netlify/netlify-mcp/commit/a296b027c172e45ae120c97e87b8ca58e90e1c39))
+* **deps:** update the MCP SDK to 2.4.0 as one update ([#125](https://github.com/netlify/netlify-mcp/issues/125)) ([d32a5f8](https://github.com/netlify/netlify-mcp/commit/d32a5f8605bcf92bebc74d5e70afc5b3f9820c1b))
+* stop advertising list-changed notifications ([#127](https://github.com/netlify/netlify-mcp/issues/127)) ([702ded8](https://github.com/netlify/netlify-mcp/commit/702ded879425eaae974b896ea7caffc6038e05b1))
+
 ## [1.23.0](https://github.com/netlify/netlify-mcp/compare/mcp-v1.22.1...mcp-v1.23.0) (2026-12-08)
 
 
