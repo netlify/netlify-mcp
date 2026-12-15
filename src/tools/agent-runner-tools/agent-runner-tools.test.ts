@@ -428,7 +428,7 @@ test('the hand-off text makes working on code the agent can reach the default', 
   const { AGENT_RUNNER_INSTRUCTIONS, AGENT_RUNNER_TOOL_SUMMARY, HANDOFF_RULE } = await import('./agent-runner-utils.ts');
 
   assert.match(HANDOFF_RULE, /If you can read and edit the project's code where you are.*do the work yourself/);
-  assert.match(HANDOFF_RULE, /no linked git repository.*check with the user/);
+  assert.match(HANDOFF_RULE, /established way of working on the project's code, stick with it/);
   assert.match(AGENT_RUNNER_TOOL_SUMMARY, /If you can edit the project's code where you are, do the work yourself/);
   for (const text of [HANDOFF_RULE, AGENT_RUNNER_TOOL_SUMMARY, AGENT_RUNNER_INSTRUCTIONS]) {
     assert.doesNotMatch(text, /desktop chat app|open a folder on the user's computer/);
