@@ -1,10 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { NetlifyApiError, NetlifyUnauthError } from '../../../src/utils/api-networking.ts';
+import { getAPIJSONResult, NetlifyApiError, NetlifyUnauthError } from '../../../src/utils/api-networking.ts';
 import type { NetlifyAgentRunnerSnapshotResponse } from '../../../src/utils/api-types.ts';
 import { sendRunAnswer } from '../../../src/tools/agent-runner-tools/answer-run-question.ts';
+import { postStartRun, startRunParamsSchema } from '../../../src/tools/agent-runner-tools/start-run.ts';
 import {
-  fetchRunSnapshot, NOT_FOUND_MESSAGE, runDashboardUrl, summarizeRun,
+  CREDITS_NOTE, fetchRunSnapshot, HANDOFF_RULE, NOT_FOUND_MESSAGE, PROMPT_CONTEXT_NOTE, runDashboardUrl, summarizeRun,
+  type RunMode,
 } from '../../../src/tools/agent-runner-tools/agent-runner-utils.ts';
 import { withToolLogging } from './app-tool-logging.ts';
 import { agentRunHtml } from './agent-run-html.ts';
@@ -187,6 +189,32 @@ const answerInputSchema = {
 const readAnnotations = {
   readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true,
 };
+const writeAnnotations = {
+  readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true,
+};
+
+// The offer card: nothing has started; the card's Start run button starts the run with these arguments.
+export interface RunOfferData {
+  stage: 'offered';
+  siteId: string;
+  siteName: string | null;
+  mode: RunMode;
+  prompt: string;
+  branch?: string;
+  deployId?: string;
+  offeredAt: string;
+}
+
+// start-run's arguments, with a prompt description that doesn't point back at this tool.
+const offerInputSchema = {
+  ...startRunParamsSchema.shape,
+  prompt: startRunParamsSchema.shape.prompt.describe(
+    `What the agent should do or answer, written as a complete task. ${PROMPT_CONTEXT_NOTE} ${HANDOFF_RULE}`,
+  ),
+};
+const OFFER_NEXT_STEP =
+  "Nothing has started yet. The card shows the user the project and what the run will do, with a Start run button and a note that runs use Netlify credits. Tell the user they can start the run there. If no card appears in this chat, ask the user whether to start it, then call start-run with the same arguments.";
+const SITE_NOT_FOUND_MESSAGE = 'No Netlify project was found with that siteId. Check it with the project tools.';
 
 export function registerAgentRunApp(server: McpServer, request: Request): void {
   server.registerResource('netlify-agent-run', RESOURCE_URI, { mimeType: MIME_TYPE }, async () => ({
@@ -216,6 +244,41 @@ export function registerAgentRunApp(server: McpServer, request: Request): void {
     _meta: { ui: { resourceUri: RESOURCE_URI } },
   }, ({ runId }) => withToolLogging('netlify-open-agent-run', () => readRun(runId)));
 
+  server.registerTool('netlify-offer-agent-run', {
+    title: 'Offer an Agent Runner run',
+    description: `Offer the user an Agent Runner run. Shows a card in the chat with the project, what the run will do, a Start run button and a note that runs use Netlify credits; nothing starts until the user clicks Start run, and then the card follows the run's progress. In a chat app, use this instead of starting a run yourself. It takes the same arguments as start-run. ${CREDITS_NOTE}`,
+    inputSchema: offerInputSchema,
+    annotations: readAnnotations,
+    _meta: { ui: { resourceUri: RESOURCE_URI } },
+  }, ({ siteId, prompt, mode, branch, deployId }) => withToolLogging('netlify-offer-agent-run', async () => {
+    const site = await getAPIJSONResult<{ name?: string } | string>(
+      `/api/v1/sites/${encodeURIComponent(siteId)}`,
+      {},
+      {
+        failureCallback: (response) => {
+          if (response.status === 404) return SITE_NOT_FOUND_MESSAGE;
+          throw new NetlifyApiError(response.status);
+        },
+      },
+      request,
+    );
+    if (!site || typeof site === 'string') throw new NetlifyApiError(404, SITE_NOT_FOUND_MESSAGE);
+    const offer: RunOfferData = {
+      stage: 'offered',
+      siteId,
+      siteName: site.name ?? null,
+      mode,
+      prompt,
+      ...(branch ? { branch } : {}),
+      ...(deployId ? { deployId } : {}),
+      offeredAt: new Date().toISOString(),
+    };
+    return {
+      structuredContent: offer as unknown as Record<string, unknown>,
+      content: [{ type: 'text' as const, text: OFFER_NEXT_STEP }],
+    };
+  }));
+
   server.registerTool('netlify-refresh-agent-run', {
     description: "Used by the run card to update itself. In the chat, use get-run instead. Read-only.",
     inputSchema: readInputSchema,
@@ -239,5 +302,26 @@ export function registerAgentRunApp(server: McpServer, request: Request): void {
       // No structuredContent: the card re-reads on its own. An error here would invite a second submit.
       return { content: [{ type: 'text' as const, text: 'The answer was sent. The run could not be re-read; refresh to see its progress.' }] };
     }
+  }));
+
+  server.registerTool('netlify-start-agent-run', {
+    description: "Used by the run card's Start run button. In the chat, use netlify-offer-agent-run instead.",
+    inputSchema: offerInputSchema,
+    annotations: writeAnnotations,
+    _meta: { ui: { visibility: ['app'] } },
+  }, (params) => withToolLogging('netlify-start-agent-run', async () => {
+    const result = await postStartRun(params, request, 'card');
+    if ('error' in result) return { isError: true, content: [{ type: 'text' as const, text: result.error }] };
+    const run = result.data;
+    if (!run?.id) {
+      // No card data, so the card keeps Start run disabled instead of inviting a second run.
+      return { content: [{ type: 'text' as const, text: 'The run may have started, but the response could not be read. Check recent runs in Netlify.' }] };
+    }
+    // The card checks the run itself within seconds, so it starts from the create response.
+    const card: RunCardData = { ...toRunCardData({ agent_runner: { state: 'new', ...run } }), mode: params.mode };
+    return {
+      structuredContent: card as unknown as Record<string, unknown>,
+      content: [{ type: 'text' as const, text: `The user started Agent Runner run ${run.id} from the card.` }],
+    };
   }));
 }

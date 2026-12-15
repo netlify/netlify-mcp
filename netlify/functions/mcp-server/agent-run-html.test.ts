@@ -871,3 +871,122 @@ test('teardown stops further model messages', async () => {
   h.nodes.get('#try-again').click();
   assert.equal(h.messages.length, count);
 });
+
+const offerResult = (overrides: Record<string, unknown> = {}) => ({ structuredContent: {
+  stage: 'offered', siteId: 'site-1', siteName: 'my-site', mode: 'change',
+  prompt: 'Add a footer with the copyright line', branch: 'main', offeredAt: new Date().toISOString(), ...overrides,
+} });
+async function openOffer(overrides: Record<string, unknown> = {}) {
+  const h = host();
+  await h.send({ id: h.messages[0].id, result: {} });
+  await h.send({ method: 'ui/notifications/tool-result', params: offerResult(overrides) });
+  return h;
+}
+const startedCard = () => ({ result: result({ stage: 'starting', state: 'new', siteName: null, currentTask: null }) });
+async function clickStart(h: Host) {
+  h.nodes.get('#start').click();
+  await new Promise(setImmediate);
+}
+
+test('an offer shows the project, what the run will do, Start run and the credits note, and checks nothing', async () => {
+  const h = await openOffer();
+  assert.equal(h.text('#title'), 'Start an Agent Runner run');
+  assert.equal(h.text('#project'), 'my-site');
+  assert.equal(h.text('#badge'), 'Not started');
+  assert.equal(h.text('#status'), 'Ready to change the code and build a deploy preview.');
+  assert.equal(h.text('#offer-prompt'), 'Add a footer with the copyright line');
+  assert.equal(h.nodes.get('#offer').hidden, false);
+  assert.equal(h.nodes.get('#body').hidden, true);
+  assert.equal(h.nodes.get('#refresh').hidden, true);
+  assert.equal(h.nodes.get('#start').hidden, false);
+  assert.equal(h.nodes.get('#start').disabled, false);
+  assert.equal(h.nodes.get('#offer-note').hidden, false);
+  assert.match(agentRunHtml, /<button id="start" type="button">Start run<\/button>/);
+  assert.match(agentRunHtml, /Runs use your team's Netlify credits\./);
+  assert.deepEqual(h.delays(), []);
+  assert.equal(h.toModel('tools/call').length, 0);
+  assert.equal(h.toModel('ui/update-model-context').length + h.toModel('ui/message').length, 0);
+});
+
+test('the offer status names what each mode will do', async () => {
+  for (const [mode, status] of [
+    ['ask', 'Ready to answer a question about the project.'],
+    ['create', 'Ready to build a new site.'],
+  ]) {
+    const h = await openOffer({ mode });
+    assert.equal(h.text('#status'), status);
+  }
+});
+
+test('Start run sends the offer to the start tool, then follows the run and tells the model the user started it', async () => {
+  const h = await openOffer();
+  await clickStart(h);
+  assert.equal(h.lastCall().params.name, 'netlify-start-agent-run');
+  assert.deepEqual(plain(h.lastCall().params.arguments), {
+    siteId: 'site-1', prompt: 'Add a footer with the copyright line', mode: 'change', branch: 'main',
+  });
+  assert.equal(h.nodes.get('#start').disabled, true, 'Start run is off while the start is in flight');
+
+  await h.reply(startedCard());
+  assert.equal(h.nodes.get('#offer').hidden, true);
+  assert.equal(h.nodes.get('#body').hidden, false);
+  assert.equal(h.nodes.get('#refresh').hidden, false);
+  assert.equal(h.text('#badge'), 'Starting');
+  assert.equal(h.text('#project'), 'my-site', 'keeps the project name from the offer');
+  assert.deepEqual(h.delays(), [5000]);
+  assert.equal(h.toModel('ui/update-model-context')[0].params.content[0].text,
+    'The user started Netlify Agent Runner run run-1 from the card. It is starting.');
+
+  const calls = h.toModel('tools/call').length;
+  await clickStart(h);
+  assert.equal(h.toModel('tools/call').length, calls, 'a second click starts nothing');
+});
+
+test('a start after the card has been open a while still gets the full starting window', async () => {
+  const h = await openOffer();
+  h.advance(10 * MINUTE);
+  await clickStart(h);
+  await h.reply(startedCard());
+  assert.equal(h.text('#badge'), 'Starting');
+  assert.deepEqual(h.delays(), [5000]);
+});
+
+test('a refused start shows why and leaves Start run usable', async () => {
+  const h = await openOffer();
+  await clickStart(h);
+  await h.reply({ result: { isError: true, content: [{ type: 'text', text: 'Too many runs are active on this team at once.' }] } });
+  assert.equal(h.text('#notice'), 'Could not start the run. Too many runs are active on this team at once.');
+  assert.equal(h.nodes.get('#offer').hidden, false);
+  assert.equal(h.nodes.get('#start').disabled, false);
+  assert.equal(h.toModel('ui/update-model-context').length, 0);
+});
+
+test('a start that may have gone through keeps Start run off', async () => {
+  const failed = await openOffer();
+  await clickStart(failed);
+  await failed.reply({ error: { message: 'The host did not respond.' } });
+  assert.match(failed.text('#notice'), /^Could not confirm that the run started\. The host did not respond\. Ask in the chat/);
+  assert.equal(failed.nodes.get('#start').disabled, true);
+
+  const unread = await openOffer();
+  await clickStart(unread);
+  await unread.reply({ result: { content: [{ type: 'text', text: 'The run may have started, but the response could not be read.' }] } });
+  assert.match(unread.text('#notice'), /may have started/);
+  assert.equal(unread.nodes.get('#start').disabled, true);
+});
+
+test('an offer older than 30 minutes hides Start run', async () => {
+  const h = await openOffer({ offeredAt: new Date(Date.now() - 31 * MINUTE).toISOString() });
+  assert.equal(h.text('#status'), 'This offer has expired. Ask in the chat to offer the run again.');
+  assert.equal(h.nodes.get('#start').hidden, true);
+  assert.equal(h.nodes.get('#offer-note').hidden, true);
+});
+
+test('a replayed offer after the run started does not bring Start run back', async () => {
+  const h = await openOffer();
+  await clickStart(h);
+  await h.reply(startedCard());
+  await h.send({ method: 'ui/notifications/tool-result', params: offerResult() });
+  assert.equal(h.nodes.get('#offer').hidden, true);
+  assert.equal(h.text('#badge'), 'Starting');
+});

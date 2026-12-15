@@ -4,19 +4,21 @@ import type { DomainTool } from '../types.js';
 import {
   CREDITS_NOTE,
   HANDOFF_RULE,
+  OFFER_RULE,
   PROMPT_CONTEXT_NOTE,
   postAgentRunnerJson,
   runStartedNextStep,
   toApiMode,
+  type RunRequestFields,
 } from './agent-runner-utils.js';
 
-const startRunParamsSchema = z.object({
+export const startRunParamsSchema = z.object({
   siteId: z.string().describe('Id of the Netlify project to run against.'),
   prompt: z
     .string()
     .min(1)
     .describe(
-      `What the agent should do or answer, written as a complete task. ${PROMPT_CONTEXT_NOTE} ${HANDOFF_RULE} ${CREDITS_NOTE}`,
+      `What the agent should do or answer, written as a complete task. ${PROMPT_CONTEXT_NOTE} ${HANDOFF_RULE} ${OFFER_RULE} ${CREDITS_NOTE}`,
     ),
   mode: z
     .enum(['ask', 'change', 'create'])
@@ -27,29 +29,39 @@ const startRunParamsSchema = z.object({
   deployId: z.string().optional().describe('A deploy of this project to start from instead of a branch.'),
 });
 
+export type StartRunParams = z.infer<typeof startRunParamsSchema>;
+
+// Shared by start-run and the run card's Start run button.
+export const postStartRun = (
+  { siteId, prompt, mode, branch, deployId }: StartRunParams,
+  request: Request | undefined,
+  startedFrom?: RunRequestFields['startedFrom'],
+) =>
+  postAgentRunnerJson<NetlifyAgentRunnerResponse>(
+    `/api/v1/agent_runners?site_id=${encodeURIComponent(siteId)}`,
+    {
+      prompt,
+      mode: toApiMode(mode),
+      ...(branch ? { branch } : {}),
+      ...(deployId ? { deploy_id: deployId } : {}),
+    },
+    request,
+    'start the run',
+    { domainOperation: 'start-run', mode, ...(startedFrom ? { startedFrom } : {}) },
+  );
+
 export const startRunDomainTool: DomainTool<typeof startRunParamsSchema> = {
   domain: 'agent-runner',
   operation: 'start-run',
-  description: `Start an Agent Runner run to build or change a site, or to answer a question about its code. ${HANDOFF_RULE} Modes: 'ask' answers a question about the project and changes nothing; 'change' edits the code and builds a deploy preview; 'create' builds a new site from a description. To build a site from scratch, first make an empty project with create-new-project, then start a run in 'create' mode on it. ${PROMPT_CONTEXT_NOTE} ${CREDITS_NOTE} The response includes a runId: pass it to get-run to follow the run. Nothing is published to production.`,
+  description: `Start an Agent Runner run to build or change a site, or to answer a question about its code. ${HANDOFF_RULE} ${OFFER_RULE} Modes: 'ask' answers a question about the project and changes nothing; 'change' edits the code and builds a deploy preview; 'create' builds a new site from a description. To build a site from scratch, first make an empty project with create-new-project, then start a run in 'create' mode on it. ${PROMPT_CONTEXT_NOTE} ${CREDITS_NOTE} The response includes a runId: pass it to get-run to follow the run. Nothing is published to production.`,
   inputSchema: startRunParamsSchema,
   toolAnnotations: {
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: false,
   },
-  cb: async ({ siteId, prompt, mode, branch, deployId }, { request }) => {
-    const result = await postAgentRunnerJson<NetlifyAgentRunnerResponse>(
-      `/api/v1/agent_runners?site_id=${encodeURIComponent(siteId)}`,
-      {
-        prompt,
-        mode: toApiMode(mode),
-        ...(branch ? { branch } : {}),
-        ...(deployId ? { deploy_id: deployId } : {}),
-      },
-      request,
-      'start the run',
-      { domainOperation: 'start-run', mode },
-    );
+  cb: async (params, { request }) => {
+    const result = await postStartRun(params, request);
 
     if ('error' in result) return result.error;
     const run = result.data;
@@ -59,7 +71,7 @@ export const startRunDomainTool: DomainTool<typeof startRunParamsSchema> = {
 
     return JSON.stringify({
       runId: run.id ?? null,
-      siteId: run.site_id ?? siteId,
+      siteId: run.site_id ?? params.siteId,
       title: run.title ?? null,
       state: run.state ?? null,
       nextStep: runStartedNextStep(

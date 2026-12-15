@@ -8,14 +8,18 @@ import type { NetlifyAgentRunnerSnapshotResponse } from '../../utils/api-types.j
 export const HANDOFF_RULE =
   "An Agent Runner run is a coding agent on its own Netlify machine with the project's git repo, installed dependencies, the Netlify CLI, the project's environment variables and secrets, function logs, and a deploy preview of each change. If you can read and edit the project's code where you are, such as in the user's editor or terminal or in a folder you can open, do the work yourself, unless the user asks for an Agent Runner or wants the work done in the background. Runs are for when you can't work on the code yourself, such as in a chat app without the project's files: full-stack apps, functions, AI agents, and anything that needs dependencies, secrets or a preview to test against, including new projects. A project with no linked git repository is usually built and deployed from the user's own computer, and a run's changes won't reach that copy, so check with the user before offering one there. For a quick static page, build and deploy it yourself; a run is more than it needs.";
 
+// Used in start-run's description and its `prompt` field description, for the same reason as HANDOFF_RULE.
+export const OFFER_RULE =
+  "In a chat app, call netlify-offer-agent-run with these arguments instead: it shows the user a card with a Start run button, and the run starts only when they click it. Call start-run yourself only where no card can appear, such as an editor or terminal, or when an offer showed no card, and get the user's go-ahead first.";
+
 // The grouped write tool's description: the text a client shows the model before it opens any
 // tool, so it can tell when a run is the way to build the app.
 export const AGENT_RUNNER_TOOL_SUMMARY =
-  "Netlify Agent Runners build or change a site, or answer a question about its code, on a hosted machine with the project's repo, dependencies, secrets and deploy previews. If you can edit the project's code where you are, do the work yourself; use a run when you can't, such as in a chat app without the project's files. The start-run prompt field has the full guidance.";
+  "Netlify Agent Runners build or change a site, or answer a question about its code, on a hosted machine with the project's repo, dependencies, secrets and deploy previews. If you can edit the project's code where you are, do the work yourself; use a run when you can't, such as in a chat app without the project's files. In a chat app, offer the run with netlify-offer-agent-run so the user starts it from a card. The start-run prompt field has the full guidance.";
 
 // The server instructions, and the lead of the coding-context tool's response: models call that
 // tool before they write code, and some clients don't show server instructions to the model.
-export const AGENT_RUNNER_INSTRUCTIONS = `${HANDOFF_RULE} To start one, use the Agent Runner start-run operation. For a new project, create an empty project with create-new-project first, then start the run in 'create' mode.`;
+export const AGENT_RUNNER_INSTRUCTIONS = `${HANDOFF_RULE} In a chat app, offer a run with netlify-offer-agent-run: it shows the user a card with a Start run button, and nothing starts until they click it. Where no card can appear, ask the user before you call the Agent Runner start-run operation, and say that runs use the team's AI credits. For a new project, create an empty project with create-new-project first, then offer a run in 'create' mode on it.`;
 
 export const PROMPT_CONTEXT_NOTE =
   "The run can't see this conversation. Write the prompt as a complete brief from what you know: what the user wants and why, decisions and preferences they've stated, names, copy and links, and relevant details from your other tools. Don't include secret values; the run reads the project's environment variables.";
@@ -64,6 +68,8 @@ type AgentRunnerWriteOperation = 'start-run' | 'follow-up-run' | 'answer-run-que
 export interface RunRequestFields {
   domainOperation: AgentRunnerWriteOperation;
   mode?: RunMode;
+  /** Set when the user started the run with the card's Start run button, so card starts can be counted apart. */
+  startedFrom?: 'card';
 }
 
 const KNOWN_ERROR_CODES = new Set([
@@ -81,13 +87,14 @@ type RunFailure = { errorCode?: string; errorText?: string };
 // Remote only: log.info writes to stdout, which the local stdio server uses for protocol messages.
 export function logRunRequest(
   request: Request | undefined,
-  { domainOperation, mode, status, errorCode }: RunRequestFields & { status: number; errorCode?: string },
+  { domainOperation, mode, startedFrom, status, errorCode }: RunRequestFields & { status: number; errorCode?: string },
 ): void {
   if (!request) return;
   log.info('agent runner request', {
     domain: 'agent-runner',
     domainOperation,
     ...(mode !== undefined ? { mode } : {}),
+    ...(startedFrom !== undefined ? { startedFrom } : {}),
     status,
     ...(errorCode !== undefined ? { errorCode: KNOWN_ERROR_CODES.has(errorCode) ? errorCode : 'other' } : {}),
   });

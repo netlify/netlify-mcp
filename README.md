@@ -154,6 +154,15 @@ without MCP Apps support.
 
 ## Run card (hosted MCP)
 
+In a chat app, the model offers a run instead of starting it. The
+`netlify-offer-agent-run` tool takes the same arguments as start-run and shows a
+card with the project, what the run will do, a Start run button, and a note that
+runs use your team's Netlify credits. Nothing starts until you click Start run;
+the card then follows the run as described below. An offer stops showing Start
+run after 30 minutes, so a reopened chat doesn't offer an old run again. Runs
+started from the card are logged with `startedFrom: card`. Where no card can
+appear, the model asks before calling start-run itself.
+
 Start an Agent Runner run from an MCP Apps-compatible client, then ask to see its
 progress. The `netlify-open-agent-run` tool takes a `runId` and opens a card that
 follows the run: its stage (starting, working, waiting for you, ready, failed),

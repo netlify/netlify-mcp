@@ -44,6 +44,11 @@ export const agentRunHtml = String.raw`<!doctype html>
   <p id="project" class="details"></p>
   <div class="heading"><span id="badge" class="badge"></span><span id="status" role="status">Loading the run…</span></div>
   <p id="notice" role="status"></p>
+  <div id="offer" hidden>
+    <p id="offer-prompt" class="answer"></p>
+    <div class="actions"><button id="start" type="button">Start run</button></div>
+    <p id="offer-note" class="details">Runs use your team's Netlify credits.</p>
+  </div>
   <main id="body">
     <p id="task"></p>
     <ol id="steps"></ol>
@@ -61,8 +66,11 @@ export const agentRunHtml = String.raw`<!doctype html>
       notice: $('#notice'), body: $('#body'), task: $('#task'), steps: $('#steps'),
       answer: $('#answer'), question: $('#question'), links: $('#links'), linkError: $('#link-error'), refresh: $('#refresh'),
       retry: $('#retry'), tryAgain: $('#try-again'), retryNote: $('#retry-note'),
+      offer: $('#offer'), offerPrompt: $('#offer-prompt'), start: $('#start'), offerNote: $('#offer-note'),
     };
     const MINUTE = 60 * 1000;
+    // A host replays the offer when a chat is reopened; past this age it no longer shows Start run.
+    const OFFER_TTL = 30 * MINUTE;
     const START_WINDOW = 5 * MINUTE;
     const START_INTERVAL = 5000;
     // [stop checking at this age, delay between checks before it]
@@ -75,6 +83,8 @@ export const agentRunHtml = String.raw`<!doctype html>
     let form = null, answering = false, answeredRef = null;
     let windowStart = performance.now();
     let lastStage = null, checkedLive = false, finalMessaged = false;
+    // The run offer, until the user starts it. startLocked keeps Start run off when a start may have gone through.
+    let offer = null, starting = false, startLocked = false, startedHere = false;
     const pending = new Map();
 
     // The small standard MCP Apps bridge; all authenticated reads go through the host.
@@ -118,12 +128,15 @@ export const agentRunHtml = String.raw`<!doctype html>
       const watchedLive = fromCheck && checkedLive;
       if (fromCheck && LIVE.includes(run.stage)) checkedLive = true;
       if (run.stage === lastStage) return;
+      const stageText = startedHere && lastStage === null
+        ? 'The user started Netlify Agent Runner run ' + run.runId + ' from the card. It is ' + run.stage + '.'
+        : 'Netlify Agent Runner run ' + run.runId + ' is ' + run.stage + '.';
       lastStage = run.stage;
       tell('ui/update-model-context', {
         structuredContent: { netlifyAgentRun: {
           runId: run.runId, stage: run.stage, state: run.state, previewUrl: run.previewUrl, dashboardUrl: run.dashboardUrl,
         } },
-        content: [{ type: 'text', text: 'Netlify Agent Runner run ' + run.runId + ' is ' + run.stage + '.' }],
+        content: [{ type: 'text', text: stageText }],
       });
       if (!watchedLive || finalMessaged || (run.stage !== 'ready' && run.stage !== 'failed')) return;
       finalMessaged = true;
@@ -328,17 +341,80 @@ export const agentRunHtml = String.raw`<!doctype html>
       stoppedOnError = error.message;
       if (data) draw(plan()); else nodes.status.textContent = 'Could not load the run. ' + error.message;
     }
+    const resultText = result => result?.content?.find(item => item.type === 'text')?.text || '';
     function render(result, fromCheck) {
-      if (result?.isError) throw new Error(result.content?.find(item => item.type === 'text')?.text || 'Please retry.');
+      if (result?.isError) throw new Error(resultText(result) || 'Please retry.');
       if (!result?.structuredContent) return;
+      if (result.structuredContent.stage === 'offered') {
+        // Once a run exists, a replayed offer must not bring Start run back.
+        if (!data) { offer = result.structuredContent; drawOffer(); }
+        return;
+      }
       data = result.structuredContent;
+      nodes.offer.hidden = true;
+      nodes.refresh.hidden = false;
       inform(data, fromCheck);
       setBusy();
       schedule();
     }
     function setBusy() {
       nodes.refresh.disabled = !ready || !data || refreshing;
+      nodes.start.disabled = !ready || !offer || !!data || starting || startLocked;
       if (form) for (const control of form.controls) control.disabled = answering || !ready;
+    }
+
+    const offerStatus = {
+      ask: 'Ready to answer a question about the project.',
+      change: 'Ready to change the code and build a deploy preview.',
+      create: 'Ready to build a new site.',
+    };
+    function drawOffer() {
+      const expired = !(Date.now() - Date.parse(offer.offeredAt) <= OFFER_TTL);
+      nodes.title.textContent = 'Start an Agent Runner run';
+      nodes.project.textContent = offer.siteName || '';
+      nodes.badge.textContent = 'Not started';
+      nodes.badge.dataset.tone = '';
+      nodes.status.textContent = expired
+        ? 'This offer has expired. Ask in the chat to offer the run again.'
+        : offerStatus[offer.mode] || 'Ready to start.';
+      nodes.body.hidden = true;
+      nodes.refresh.hidden = true;
+      nodes.offer.hidden = false;
+      nodes.offerPrompt.textContent = offer.prompt;
+      nodes.start.hidden = expired;
+      nodes.offerNote.hidden = expired;
+      setBusy();
+    }
+    async function startRun() {
+      if (!ready || !offer || data || starting || startLocked) return;
+      const { siteId, prompt, mode, branch, deployId } = offer;
+      starting = true;
+      setBusy();
+      nodes.notice.textContent = '';
+      try {
+        const result = await request('tools/call', {
+          name: 'netlify-start-agent-run',
+          arguments: { siteId, prompt, mode, ...(branch ? { branch } : {}), ...(deployId ? { deployId } : {}) },
+        });
+        if (result?.isError) {
+          nodes.notice.textContent = 'Could not start the run. ' + (resultText(result) || 'Please retry.');
+        } else if (result?.structuredContent) {
+          startedHere = true;
+          windowStart = performance.now();
+          if (!result.structuredContent.siteName) result.structuredContent.siteName = offer.siteName;
+          render(result, true);
+        } else {
+          startLocked = true;
+          nodes.notice.textContent = resultText(result) || 'The run may have started. Check recent runs in Netlify.';
+        }
+      } catch (error) {
+        // Unknown whether the run started, so don't invite a second one.
+        startLocked = true;
+        nodes.notice.textContent = 'Could not confirm that the run started. ' + error.message + ' Ask in the chat to check on it.';
+      } finally {
+        starting = false;
+        setBusy();
+      }
     }
     async function refresh() {
       if (!ready || !data || refreshing) return;
@@ -373,6 +449,7 @@ export const agentRunHtml = String.raw`<!doctype html>
         nodes.tryAgain.disabled = false;
       }
     });
+    nodes.start.addEventListener('click', startRun);
     nodes.refresh.addEventListener('click', () => {
       stoppedOnError = null;
       windowStart = performance.now();
