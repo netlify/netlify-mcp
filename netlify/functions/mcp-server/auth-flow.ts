@@ -16,7 +16,7 @@ import { attributionParams } from "./agent-attribution.ts";
 // Grant types this Authorization Server issues, shared with the discovery
 // metadata so registration validation and what we advertise can't drift apart.
 import { SUPPORTED_GRANT_TYPES } from "./oauth-config.ts";
-import { signInitState, verifyInitState, type AUTH_REQUEST_STATE } from "./init-state.ts";
+import { expiredInitStateClaims, signInitState, verifyInitState, type AUTH_REQUEST_STATE } from "./init-state.ts";
 import { isTokenTypeAllowed, TOKEN_TYPE } from "./token-types.ts";
 
 /**
@@ -339,6 +339,37 @@ export async function handleClientSideAuthExchange(){
 }
 
 
+const EXPIRED_INIT_STATE_DESCRIPTION = 'The sign-in request expired. Please try connecting again.';
+
+/**
+ * Where to send the browser when the init-state verified but expired, so the
+ * client can show its own retry instead of our raw JSON error (RFC 6749
+ * 4.1.2.1). Null when the state is otherwise invalid or its redirect_uri no
+ * longer validates.
+ */
+async function expiredInitStateRedirect(error: unknown): Promise<string | null> {
+  const claims = expiredInitStateClaims(error);
+  if (!claims?.client_id || !claims.redirect_uri) {
+    return null;
+  }
+  try {
+    const { error: redirectError } = await validateClientRedirect(claims.client_id, claims.redirect_uri, 'server-redirect');
+    if (redirectError) {
+      return null;
+    }
+    const url = new URL(claims.redirect_uri);
+    url.searchParams.set('error', 'invalid_request');
+    url.searchParams.set('error_description', EXPIRED_INIT_STATE_DESCRIPTION);
+    if (claims.state) {
+      url.searchParams.set('state', claims.state);
+    }
+    url.searchParams.set('iss', getOAuthIssuer());
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 export async function handleServerSideAuthRedirect(req: Request): Promise<HandlerResponse> {
   // The upstream token only ever arrives in a form-encoded POST body (see
   // handleClientSideAuthExchange). A GET would mean it's in the URL, which gets
@@ -370,10 +401,18 @@ export async function handleServerSideAuthRedirect(req: Request): Promise<Handle
   try {
     stateObj = await verifyInitState(initState);
   } catch (error) {
-    return oauthError(400, 'invalid_request', 'Invalid or expired init-state parameter', 'server-redirect', {
+    const context = {
       reason: 'init-state verification failed',
       detail: error instanceof Error ? error.message : String(error),
-    });
+    };
+    const location = await expiredInitStateRedirect(error);
+    if (location) {
+      return oauthError(303, 'invalid_request', EXPIRED_INIT_STATE_DESCRIPTION, 'server-redirect', { ...context, redirected: true }, {
+        'Location': location,
+        'Referrer-Policy': 'no-referrer',
+      });
+    }
+    return oauthError(400, 'invalid_request', 'Invalid or expired init-state parameter', 'server-redirect', context);
   }
 
   try {
