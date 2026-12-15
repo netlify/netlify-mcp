@@ -221,6 +221,50 @@ test('server-redirect refuses a state signed with a different key', async () => 
   assert.equal(res.statusCode, 400);
 });
 
+const PAST_INIT_STATE_TTL = 31 * 60 * 1000;
+
+test('server-redirect sends an expired state back to the client as an OAuth error', async (t) => {
+  const clientId = await registerClient(CLIENT_REDIRECT);
+  const initState = await authorize(clientId, CLIENT_REDIRECT);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + PAST_INIT_STATE_TTL });
+
+  const res = await serverRedirect(initState);
+
+  assert.equal(res.statusCode, 303);
+  const location = new URL(res.headers!.Location as string);
+  assert.equal(`${location.origin}${location.pathname}`, CLIENT_REDIRECT);
+  assert.equal(location.searchParams.get('error'), 'invalid_request');
+  assert.match(location.searchParams.get('error_description') ?? '', /expired/);
+  assert.equal(location.searchParams.get('state'), 'client-state');
+  assert.equal(location.searchParams.get('iss'), `${ISSUER}/`);
+  assert.equal(location.searchParams.get('code'), null);
+});
+
+test('server-redirect refuses an expired state whose redirect was swapped', async (t) => {
+  const clientId = await registerClient(CLIENT_REDIRECT);
+  const initState = await authorize(clientId, CLIENT_REDIRECT);
+  const [header, , signature] = initState.split('.');
+  const edited = Buffer.from(JSON.stringify({ ...readPayload(initState), redirect_uri: ATTACKER_REDIRECT })).toString('base64url');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + PAST_INIT_STATE_TTL });
+
+  const res = await serverRedirect(`${header}.${edited}.${signature}`);
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.headers!.Location, undefined);
+});
+
+test('server-redirect refuses an expired state whose redirect the client never registered', async (t) => {
+  const clientId = await registerClient(CLIENT_REDIRECT);
+  const initState = await authorize(clientId, ATTACKER_REDIRECT);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + PAST_INIT_STATE_TTL });
+  process.env.DCR_REJECT_UNKNOWN_CLIENTS = 'true';
+  t.after(() => { delete process.env.DCR_REJECT_UNKNOWN_CLIENTS; });
+
+  const res = await serverRedirect(initState);
+  assert.equal(res.statusCode, 400);
+  assert.equal(JSON.parse(res.body as string).error_description, 'Invalid or expired init-state parameter');
+  assert.equal(res.headers!.Location, undefined);
+});
+
 test('issued tokens are typed', async () => {
   const { code, accessToken, refreshToken } = await signIn();
   assert.equal((await decryptJWE(code)).typ, 'code');
