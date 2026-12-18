@@ -6,8 +6,9 @@ import { agentRunHtml } from './agent-run-html.ts';
 
 const MINUTE = 60 * 1000;
 
-// Run the shipped script against a tiny host/DOM, with controllable time and RPC replies.
-function host() {
+// Run the shipped script against a tiny host/DOM, with controllable time and RPC replies. `storage` is the
+// card's browser storage, shared between cards to stand in for a reopened chat; `openai` stands in for ChatGPT.
+function host({ storage, openai }: { storage?: Map<string, string>; openai?: Record<string, unknown> } = {}) {
   const messages: any[] = [];
   const timers = new Map<number, { callback: () => void; delay: number }>();
   const listeners: Record<string, (event: any) => void> = {};
@@ -55,7 +56,13 @@ function host() {
   const scriptClose = agentRunHtml.lastIndexOf('</script>');
   assert.ok(scriptOpen !== -1 && scriptClose > scriptOpen, 'the card page must contain a <script> block');
   runInNewContext(agentRunHtml.slice(scriptOpen + '<script>'.length, scriptClose), {
-    document, window: { parent, addEventListener: document.addEventListener },
+    document, window: { parent, addEventListener: document.addEventListener, ...(openai ? { openai } : {}) },
+    ...(storage ? {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => { storage.set(key, String(value)); },
+      },
+    } : {}),
     ResizeObserver: class { observe() {} },
     performance: { now: () => now },
     setTimeout: (callback: () => void, delay: number) => {
@@ -106,7 +113,15 @@ const card = (overrides: Record<string, unknown> = {}) => ({
 });
 const result = (overrides: Record<string, unknown> = {}) => ({ structuredContent: card(overrides) });
 
+// A card for a run: the host's tool result, then the check the card makes before it shows any status,
+// answered with the same card.
 async function open(overrides: Record<string, unknown> = {}) {
+  const h = await openUnchecked(overrides);
+  assert.equal(h.lastCall()?.params.name, 'netlify-refresh-agent-run');
+  await h.reply({ result: result(overrides) });
+  return h;
+}
+async function openUnchecked(overrides: Record<string, unknown> = {}) {
   const h = host();
   await h.send({ id: h.messages[0].id, result: {} });
   await h.send({ method: 'ui/notifications/tool-result', params: result(overrides) });
@@ -204,7 +219,7 @@ test('ready, failed and ended never schedule a check', async () => {
     assert.deepEqual(h.delays(), [], stage);
     h.visibility(true);
     h.visibility(false);
-    assert.equal(h.messages.filter(m => m.method === 'tools/call').length, 0, stage);
+    assert.equal(h.messages.filter(m => m.method === 'tools/call').length, 1, `${stage}: only the check it makes on opening`);
   }
 });
 
@@ -243,7 +258,7 @@ test('becoming visible does not check a finished run or one stopped on an error'
   const done = await open({ stage: 'ready', state: 'done' });
   done.visibility(true);
   done.visibility(false);
-  assert.equal(done.messages.filter(m => m.method === 'tools/call').length, 0);
+  assert.equal(done.messages.filter(m => m.method === 'tools/call').length, 1, 'only the check it makes on opening');
 
   const h = await open();
   await h.fire();
@@ -311,7 +326,7 @@ test('teardown acknowledges the host and stops every check', async () => {
   assert.deepEqual(h.delays(), []);
   h.visibility(true);
   h.visibility(false);
-  assert.equal(h.messages.filter(m => m.method === 'tools/call').length, 1);
+  assert.equal(h.messages.filter(m => m.method === 'tools/call').length, 2, 'the opening check and one timed check');
   assert.equal(h.nodes.get('#refresh').disabled, true);
 });
 
@@ -683,12 +698,13 @@ test('a card that first renders an already-ready run sends no message, and a sec
 
 test('a replayed tool result followed by a first check that returns ready sends no message', async () => {
   for (const replayed of [{ stage: 'starting', state: 'new' }, { stage: 'working' }, { stage: 'waiting', state: 'await_input' }]) {
-    const h = await open(replayed);
-    await check(h, finished());
+    const h = await openUnchecked(replayed);
+    await h.reply({ result: result(finished()) });
     assert.equal(userMessages(h).length, 0, replayed.stage);
     assert.equal(contextUpdates(h).at(-1).structuredContent.netlifyAgentRun.stage, 'ready');
-    const failed = await open(replayed);
-    await check(failed, { stage: 'failed', state: 'error' });
+    assert.equal(contextUpdates(h).length, 1, 'the replayed stage never reaches the model');
+    const failed = await openUnchecked(replayed);
+    await failed.reply({ result: result({ stage: 'failed', state: 'error' }) });
     assert.equal(userMessages(failed).length, 0, `${replayed.stage} then failed`);
   }
 });
@@ -761,6 +777,7 @@ test('a rejected context update or ready message changes nothing visible and doe
   h.rejected.add('ui/message');
   await h.send({ id: h.messages[0].id, result: {} });
   await h.send({ method: 'ui/notifications/tool-result', params: result() });
+  await h.reply({ result: result() });
   assert.equal(h.text('#notice'), '');
   assert.equal(h.text('#link-error'), '');
   assert.deepEqual(h.delays(), [15000]);
@@ -775,6 +792,7 @@ test('a rejected context update or ready message changes nothing visible and doe
   live.rejected.add('ui/update-model-context');
   await live.send({ id: live.messages[0].id, result: {} });
   await live.send({ method: 'ui/notifications/tool-result', params: result() });
+  await live.reply({ result: result() });
   await live.fire();
   await live.reply({ result: result({ stage: 'waiting', state: 'await_input' }) });
   assert.deepEqual(live.delays(), [15000]);
@@ -876,8 +894,8 @@ const offerResult = (overrides: Record<string, unknown> = {}) => ({ structuredCo
   stage: 'offered', siteId: 'site-1', siteName: 'my-site', mode: 'change',
   prompt: 'Add a footer with the copyright line', branch: 'main', offeredAt: new Date().toISOString(), ...overrides,
 } });
-async function openOffer(overrides: Record<string, unknown> = {}) {
-  const h = host();
+async function openOffer(overrides: Record<string, unknown> = {}, options: Parameters<typeof host>[0] = {}) {
+  const h = host(options);
   await h.send({ id: h.messages[0].id, result: {} });
   await h.send({ method: 'ui/notifications/tool-result', params: offerResult(overrides) });
   return h;
@@ -919,11 +937,12 @@ test('the offer status names what each mode will do', async () => {
 });
 
 test('Start run sends the offer to the start tool, then follows the run and tells the model the user started it', async () => {
-  const h = await openOffer();
+  const offeredAt = new Date().toISOString();
+  const h = await openOffer({ offeredAt });
   await clickStart(h);
   assert.equal(h.lastCall().params.name, 'netlify-start-agent-run');
   assert.deepEqual(plain(h.lastCall().params.arguments), {
-    siteId: 'site-1', prompt: 'Add a footer with the copyright line', mode: 'change', branch: 'main',
+    siteId: 'site-1', prompt: 'Add a footer with the copyright line', mode: 'change', offeredAt, branch: 'main',
   });
   assert.equal(h.nodes.get('#start').disabled, true, 'Start run is off while the start is in flight');
 
@@ -989,4 +1008,148 @@ test('a replayed offer after the run started does not bring Start run back', asy
   await h.send({ method: 'ui/notifications/tool-result', params: offerResult() });
   assert.equal(h.nodes.get('#offer').hidden, true);
   assert.equal(h.text('#badge'), 'Starting');
+});
+
+test('a run card shows no status until its own check returns, whatever the host result said', async () => {
+  const h = await openUnchecked({ stage: 'working', currentTask: 'Old task' });
+  assert.equal(h.lastCall().params.name, 'netlify-refresh-agent-run', 'it checks at once');
+  assert.deepEqual(plain(h.lastCall().params.arguments), { runId: 'run-1' });
+  assert.equal(h.text('#title'), 'Add a footer');
+  assert.equal(h.text('#badge'), '');
+  assert.equal(h.nodes.get('#badge').hidden, true);
+  assert.equal(h.text('#status'), 'Checking the run…');
+  assert.equal(h.nodes.get('#body').hidden, true);
+  assert.equal(h.nodes.get('#stop').hidden, true);
+  assert.equal(contextUpdates(h).length, 0, 'nothing reaches the model before the check');
+
+  await h.reply({ result: result({ stage: 'ready', state: 'done', currentTask: null }) });
+  assert.equal(h.text('#badge'), 'Ready');
+  assert.equal(h.nodes.get('#badge').hidden, false);
+  assert.equal(h.nodes.get('#body').hidden, false);
+  assert.deepEqual(h.delays(), []);
+});
+
+test('a failed first check shows the error and Refresh, and still no status', async () => {
+  const h = await openUnchecked();
+  await h.reply({ error: { message: 'Access denied' } });
+  assert.equal(h.text('#badge'), '');
+  assert.equal(h.text('#status'), '');
+  assert.equal(h.text('#notice'), 'Could not check the run. Access denied');
+  assert.equal(h.nodes.get('#refresh').disabled, false);
+  assert.deepEqual(h.delays(), []);
+  h.nodes.get('#refresh').click();
+  await h.reply({ result: result() });
+  assert.equal(h.text('#badge'), 'Working');
+  assert.equal(h.text('#notice'), '');
+});
+
+test('a host result after a check never replaces it', async () => {
+  const h = await open({ stage: 'ready', state: 'done' });
+  await h.send({ method: 'ui/notifications/tool-result', params: result({ stage: 'working' }) });
+  assert.equal(h.text('#badge'), 'Ready');
+  assert.deepEqual(h.delays(), []);
+});
+
+test('Stop run shows while the run is live and stops it', async () => {
+  for (const stage of ['starting', 'working', 'waiting']) {
+    const live = await open({ stage });
+    assert.equal(live.nodes.get('#stop').hidden, false, stage);
+    assert.equal(live.nodes.get('#stop').disabled, false, stage);
+  }
+  for (const stage of ['ready', 'failed', 'stopped', 'ended']) {
+    const over = await open({ stage, state: 'done' });
+    assert.equal(over.nodes.get('#stop').hidden, true, stage);
+  }
+
+  const h = await open();
+  h.nodes.get('#stop').click();
+  await new Promise(setImmediate);
+  assert.equal(h.lastCall().params.name, 'netlify-stop-agent-run');
+  assert.deepEqual(plain(h.lastCall().params.arguments), { runId: 'run-1' });
+  assert.equal(h.nodes.get('#stop').disabled, true, 'off while the stop is in flight');
+  await h.reply({ result: result({ stage: 'stopped', state: 'running' }) });
+  assert.equal(h.text('#badge'), 'Stopped');
+  assert.equal(h.text('#status'), 'The run was stopped.');
+  assert.equal(h.nodes.get('#stop').hidden, true);
+  assert.deepEqual(h.delays(), []);
+  assert.equal(contextUpdates(h).at(-1).content[0].text, 'Netlify Agent Runner run run-1 is stopped.');
+  assert.equal(userMessages(h).length, 0, 'the user stopped it, so nothing is posted as them');
+});
+
+test('a refused stop says why and the card keeps checking; an unconfirmed one checks at once', async () => {
+  const refused = await open();
+  refused.nodes.get('#stop').click();
+  await new Promise(setImmediate);
+  await refused.reply({ result: { isError: true, content: [{ type: 'text', text: 'Not found.' }] } });
+  assert.equal(refused.text('#notice'), 'Could not stop the run. Not found.');
+  assert.equal(refused.text('#badge'), 'Working');
+  assert.deepEqual(refused.delays(), [15000]);
+  assert.equal(refused.nodes.get('#stop').disabled, false);
+
+  const unconfirmed = await open();
+  unconfirmed.nodes.get('#stop').click();
+  await new Promise(setImmediate);
+  await unconfirmed.reply({ result: { content: [{ type: 'text', text: 'Netlify did not confirm whether the run stopped. Refresh to check.' }] } });
+  assert.equal(unconfirmed.lastCall().params.name, 'netlify-refresh-agent-run');
+  await unconfirmed.reply({ result: result({ stage: 'stopped' }) });
+  assert.equal(unconfirmed.text('#badge'), 'Stopped');
+  assert.equal(unconfirmed.text('#notice'), '');
+});
+
+test('a reopened offer shows the run its Start run started, from the card\'s storage, and logs it as restored', async () => {
+  const storage = new Map<string, string>();
+  const offeredAt = new Date().toISOString();
+  const first = await openOffer({ offeredAt }, { storage });
+  await clickStart(first);
+  await first.reply(startedCard());
+
+  const reopened = await openOffer({ offeredAt }, { storage });
+  assert.equal(reopened.nodes.get('#offer').hidden, true, 'no Start run');
+  assert.equal(reopened.lastCall().params.name, 'netlify-refresh-agent-run');
+  assert.deepEqual(plain(reopened.lastCall().params.arguments), { runId: 'run-1', restored: true });
+  assert.equal(reopened.text('#status'), 'Checking the run…');
+  assert.equal(reopened.text('#project'), 'my-site');
+  await reopened.reply({ result: result({ stage: 'ready', state: 'done' }) });
+  assert.equal(reopened.text('#badge'), 'Ready');
+  assert.equal(reopened.text('#title'), 'Add a footer');
+
+  const other = await openOffer({ offeredAt: new Date(Date.now() - 1000).toISOString() }, { storage });
+  assert.equal(other.nodes.get('#offer').hidden, false, 'a different offer still shows Start run');
+});
+
+test('a reopened offer whose start was unconfirmed keeps Start run off', async () => {
+  const storage = new Map<string, string>();
+  const offeredAt = new Date().toISOString();
+  const first = await openOffer({ offeredAt }, { storage });
+  await clickStart(first);
+  await first.reply({ error: { message: 'The host did not respond.' } });
+
+  const reopened = await openOffer({ offeredAt }, { storage });
+  assert.equal(reopened.nodes.get('#offer').hidden, false);
+  assert.equal(reopened.nodes.get('#start').disabled, true);
+  assert.match(reopened.text('#notice'), /^Could not confirm that this run started\./);
+  assert.equal(reopened.toModel('tools/call').length, 0);
+});
+
+test('in ChatGPT the card remembers its run in the widget state', async () => {
+  const offeredAt = new Date().toISOString();
+  const openai: Record<string, any> = { widgetState: null };
+  openai.setWidgetState = (state: unknown) => { openai.widgetState = state; };
+  const first = await openOffer({ offeredAt }, { openai });
+  await clickStart(first);
+  await first.reply(startedCard());
+  assert.deepEqual(plain(openai.widgetState), { netlifyAgentRun: { runId: 'run-1', offeredAt } });
+
+  const reopened = await openOffer({ offeredAt }, { openai });
+  assert.equal(reopened.nodes.get('#offer').hidden, true);
+  assert.deepEqual(plain(reopened.lastCall().params.arguments), { runId: 'run-1', restored: true });
+});
+
+test('with no storage at all, a reopened offer within 30 minutes shows Start run again', async () => {
+  const offeredAt = new Date().toISOString();
+  const first = await openOffer({ offeredAt });
+  await clickStart(first);
+  await first.reply(startedCard());
+  const reopened = await openOffer({ offeredAt });
+  assert.equal(reopened.nodes.get('#start').disabled, false, 'the accepted risk: the user decides');
 });

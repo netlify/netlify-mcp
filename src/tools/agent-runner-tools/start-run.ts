@@ -35,7 +35,7 @@ export type StartRunParams = z.infer<typeof startRunParamsSchema>;
 export const postStartRun = (
   { siteId, prompt, mode, branch, deployId }: StartRunParams,
   request: Request | undefined,
-  startedFrom?: RunRequestFields['startedFrom'],
+  cardFields: Pick<RunRequestFields, 'startedFrom' | 'offerAgeSeconds'> = {},
 ) =>
   postAgentRunnerJson<NetlifyAgentRunnerResponse>(
     `/api/v1/agent_runners?site_id=${encodeURIComponent(siteId)}`,
@@ -47,7 +47,7 @@ export const postStartRun = (
     },
     request,
     'start the run',
-    { domainOperation: 'start-run', mode, ...(startedFrom ? { startedFrom } : {}) },
+    { domainOperation: 'start-run', mode, ...cardFields },
   );
 
 export const startRunDomainTool: DomainTool<typeof startRunParamsSchema> = {

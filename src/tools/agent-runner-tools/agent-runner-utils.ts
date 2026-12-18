@@ -9,17 +9,19 @@ export const HANDOFF_RULE =
   "An Agent Runner run is a coding agent on its own Netlify machine with the project's git repo, installed dependencies, the Netlify CLI, the project's environment variables and secrets, function logs, and a deploy preview of each change. If you can read and edit the project's code where you are, such as in the user's editor or terminal or in a folder you can open, do the work yourself, unless the user asks for an Agent Runner or wants the work done in the background. If the user already has an established way of working on the project's code, stick with it. Runs are for when there isn't one, such as in a chat app without the project's files: full-stack apps, functions, AI agents, and anything that needs dependencies, secrets or a preview to test against, including new projects. For a quick static page, build and deploy it yourself; a run is more than it needs.";
 
 // Used in start-run's description and its `prompt` field description, for the same reason as HANDOFF_RULE.
+// netlify-offer-agent-run is only listed for clients that show cards (clientShowsCards), and these texts
+// are shared by every client and the local server, so they say what to do with and without it.
 export const OFFER_RULE =
-  "In a chat app, call netlify-offer-agent-run with these arguments instead: it shows the user a card with a Start run button, and the run starts only when they click it. Call start-run yourself only where no card can appear, such as an editor or terminal, or when an offer showed no card, and get the user's go-ahead first.";
+  "If netlify-offer-agent-run is in your tools, call it with these arguments instead: it shows the user a card with a Start run button, and the run starts only when they click it. Otherwise, or when an offer showed no card, get the user's go-ahead before you call start-run.";
 
 // The grouped write tool's description: the text a client shows the model before it opens any
 // tool, so it can tell when a run is the way to build the app.
 export const AGENT_RUNNER_TOOL_SUMMARY =
-  "Netlify Agent Runners build or change a site, or answer a question about its code, on a hosted machine with the project's repo, dependencies, secrets and deploy previews. If you can edit the project's code where you are, do the work yourself, and if the user has an established way of working on it, stick with that; use a run when there isn't one, such as in a chat app without the project's files. In a chat app, offer the run with netlify-offer-agent-run so the user starts it from a card. The start-run prompt field has the full guidance.";
+  "Netlify Agent Runners build or change a site, or answer a question about its code, on a hosted machine with the project's repo, dependencies, secrets and deploy previews. If you can edit the project's code where you are, do the work yourself, and if the user has an established way of working on it, stick with that; use a run when there isn't one, such as in a chat app without the project's files. If netlify-offer-agent-run is in your tools, offer the run with it so the user starts it from a card. The start-run prompt field has the full guidance.";
 
 // The server instructions, and the lead of the coding-context tool's response: models call that
 // tool before they write code, and some clients don't show server instructions to the model.
-export const AGENT_RUNNER_INSTRUCTIONS = `${HANDOFF_RULE} In a chat app, offer a run with netlify-offer-agent-run: it shows the user a card with a Start run button, and nothing starts until they click it. Where no card can appear, ask the user before you call the Agent Runner start-run operation, and say that runs use the team's AI credits. For a new project, create an empty project with create-new-project first, then offer a run in 'create' mode on it.`;
+export const AGENT_RUNNER_INSTRUCTIONS = `${HANDOFF_RULE} If netlify-offer-agent-run is in your tools, offer a run with it: it shows the user a card with a Start run button, and nothing starts until they click it. Otherwise, ask the user before you call the Agent Runner start-run operation, and say that runs use the team's AI credits. For a new project, create an empty project with create-new-project first, then offer or start a run in 'create' mode on it.`;
 
 export const PROMPT_CONTEXT_NOTE =
   "The run can't see this conversation. Write the prompt as a complete brief from what you know: what the user wants and why, decisions and preferences they've stated, names, copy and links, and relevant details from your other tools. Don't include secret values; the run reads the project's environment variables.";
@@ -63,13 +65,15 @@ export const fetchRunSnapshot = (runId: string, request: Request | undefined) =>
     request,
   );
 
-type AgentRunnerWriteOperation = 'start-run' | 'follow-up-run' | 'answer-run-question';
+type AgentRunnerWriteOperation = 'start-run' | 'follow-up-run' | 'answer-run-question' | 'stop-run';
 
 export interface RunRequestFields {
   domainOperation: AgentRunnerWriteOperation;
   mode?: RunMode;
   /** Set when the user started the run with the card's Start run button, so card starts can be counted apart. */
   startedFrom?: 'card';
+  /** For a card start: seconds between the offer and the click. */
+  offerAgeSeconds?: number;
 }
 
 const KNOWN_ERROR_CODES = new Set([
@@ -87,7 +91,7 @@ type RunFailure = { errorCode?: string; errorText?: string };
 // Remote only: log.info writes to stdout, which the local stdio server uses for protocol messages.
 export function logRunRequest(
   request: Request | undefined,
-  { domainOperation, mode, startedFrom, status, errorCode }: RunRequestFields & { status: number; errorCode?: string },
+  { domainOperation, mode, startedFrom, offerAgeSeconds, status, errorCode }: RunRequestFields & { status: number; errorCode?: string },
 ): void {
   if (!request) return;
   log.info('agent runner request', {
@@ -95,6 +99,7 @@ export function logRunRequest(
     domainOperation,
     ...(mode !== undefined ? { mode } : {}),
     ...(startedFrom !== undefined ? { startedFrom } : {}),
+    ...(offerAgeSeconds !== undefined ? { offerAgeSeconds } : {}),
     status,
     ...(errorCode !== undefined ? { errorCode: KNOWN_ERROR_CODES.has(errorCode) ? errorCode : 'other' } : {}),
   });
