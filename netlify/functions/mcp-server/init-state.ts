@@ -1,5 +1,5 @@
 import { createHmac } from "crypto";
-import { SignJWT, jwtVerify } from "jose";
+import { SignJWT, errors, jwtVerify } from "jose";
 import { getSecretKey } from "./utils.ts";
 
 // The authorize request (client_id, redirect_uri, PKCE challenge, the client's
@@ -73,4 +73,16 @@ export async function verifyInitState(initState: string): Promise<Partial<AUTH_R
     throw new Error(`unsupported init-state version: ${String(payload.v)}`);
   }
   return payload as Partial<AUTH_REQUEST_STATE>;
+}
+
+/**
+ * The claims of a state that verifyInitState rejected only for being expired,
+ * else null. jose raises JWTExpired after the signature and typ have verified,
+ * so these claims are still ones we signed.
+ */
+export function expiredInitStateClaims(error: unknown): Partial<AUTH_REQUEST_STATE> | null {
+  if (!(error instanceof errors.JWTExpired) || error.claim !== 'exp' || error.payload.v !== INIT_STATE_VERSION) {
+    return null;
+  }
+  return error.payload as Partial<AUTH_REQUEST_STATE>;
 }
