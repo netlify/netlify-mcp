@@ -19,6 +19,10 @@ const baseSnapshot = (): NetlifyAgentRunnerSnapshotResponse => ({
 let snapshot: NetlifyAgentRunnerSnapshotResponse;
 let snapshotStatus: number;
 let answerStatus: number;
+let siteStatus: number;
+let startStatus: number;
+let startBody: unknown;
+let stopStatus: number;
 let apiCalls: Array<{ method: string; path: string; body: unknown }>;
 const realFetch = globalThis.fetch;
 const realLog = console.log;
@@ -34,9 +38,18 @@ globalThis.fetch = (async (input: any, init: RequestInit = {}) => {
   assert.equal(url.origin, 'https://api.netlify.com');
   assert.equal(new Headers(init.headers).get('authorization'), 'Bearer nfp_test');
   if (url.pathname === '/api/v1/user') return Response.json({ id: 'user-1' });
-  apiCalls.push({ method: init.method ?? 'GET', path: url.pathname, body: init.body ? JSON.parse(String(init.body)) : undefined });
+  apiCalls.push({ method: init.method ?? 'GET', path: url.pathname + url.search, body: init.body ? JSON.parse(String(init.body)) : undefined });
   if (url.pathname.endsWith('/answers')) {
     return answerStatus === 200 ? Response.json({ id: 'sess-1', state: 'running' }) : Response.json({ error: 'nope' }, { status: answerStatus });
+  }
+  if (url.pathname === '/api/v1/sites/site-1') {
+    return siteStatus === 200 ? Response.json({ id: 'site-1', name: 'my-site' }) : Response.json({}, { status: siteStatus });
+  }
+  if (url.pathname === '/api/v1/agent_runners') {
+    return Response.json(startBody, { status: startStatus });
+  }
+  if (url.pathname === `/api/v1/agent_runners/${runId}/stop`) {
+    return stopStatus === 202 ? new Response(null, { status: 202 }) : Response.json({ message: 'nope' }, { status: stopStatus });
   }
   assert.equal(url.pathname, `/api/v1/agent_runners/${runId}/snapshot`);
   if (snapshotStatus !== 200) return Response.json({ message: 'failed' }, { status: snapshotStatus });
@@ -45,14 +58,21 @@ globalThis.fetch = (async (input: any, init: RequestInit = {}) => {
 const mcp = (await import('../mcp.ts')).default;
 const { toRunCardData } = await import('./agent-run-app.ts');
 after(() => { globalThis.fetch = realFetch; console.log = realLog; });
-beforeEach(() => { snapshot = baseSnapshot(); snapshotStatus = answerStatus = 200; apiCalls = []; });
+beforeEach(() => {
+  snapshot = baseSnapshot();
+  snapshotStatus = answerStatus = siteStatus = 200;
+  startStatus = 201;
+  startBody = { id: runId, site_id: 'site-1', state: 'new', title: 'Add a footer' };
+  stopStatus = 202;
+  apiCalls = [];
+});
 
-async function rpc(method: string, params: Record<string, unknown>, authenticated = true) {
+async function rpc(method: string, params: Record<string, unknown>, authenticated = true, userAgent = 'openai-mcp/1.0.0') {
   const response = await mcp(new Request('https://mcp.example.com/mcp', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
-      'user-agent': 'openai-mcp/1.0.0',
+      'user-agent': userAgent,
       ...(authenticated ? { Authorization: 'Bearer nfp_test' } : {}),
       'mcp-protocol-version': '2025-11-25',
     },
@@ -106,7 +126,8 @@ const pendingQuestion = (type: string, payload: unknown[]): NetlifyAgentRunnerSn
 const stageCases: Array<[string, NetlifyAgentRunnerSnapshotResponse, string]> = [
   ['error', withRun({ state: 'error' }), 'failed'],
   ['interrupted', withRun({ state: 'interrupted' }), 'failed'],
-  ['cancelled', withRun({ state: 'cancelled' }), 'failed'],
+  ['cancelled', withRun({ state: 'cancelled' }), 'stopped'],
+  ['a cancelled session on a running run', withRun({ state: 'running' }, { sessions: [{ id: 's', mode: 'normal', state: 'cancelled' }] }), 'stopped'],
   ['await_input with a pending question', pendingQuestion('question', []), 'waiting'],
   ['await_input without a pending question', withRun({ state: 'await_input' }), 'working'],
   ['new', withRun({ state: 'new' }), 'starting'],
@@ -384,4 +405,162 @@ test('agent run registration failure leaves the other tools available', async t 
   assert.ok(names.includes('netlify-open-deployments'));
   assert.ok(!names.includes('netlify-open-agent-run'));
   assert.ok(errors.mock.calls.some(c => c.arguments[0] === 'Failed to register agent run app'));
+});
+
+const offerArgs = { siteId: 'site-1', prompt: 'Add a footer with the copyright line', mode: 'change', branch: 'main' };
+
+test('tools/list exposes the offer tool with the card and the start tool as app-only', async () => {
+  const { body } = await rpc('tools/list', {});
+  const tools = body.result.tools as any[];
+  const offer = tools.find(tool => tool.name === 'netlify-offer-agent-run');
+  assert.equal(offer._meta.ui.resourceUri, 'ui://netlify/agent-run-v1.html');
+  assert.equal(offer._meta.ui.visibility, undefined);
+  assert.equal(offer.annotations.readOnlyHint, true);
+  assert.match(offer.description, /nothing starts until the user clicks Start run/);
+  assert.doesNotMatch(offer.inputSchema.properties.prompt.description, /netlify-offer-agent-run/);
+  const start = tools.find(tool => tool.name === 'netlify-start-agent-run');
+  assert.deepEqual(start._meta.ui.visibility, ['app']);
+  assert.equal(start._meta.ui.resourceUri, undefined);
+  assert.equal(start.annotations.readOnlyHint, false);
+  assert.equal(start.annotations.idempotentHint, false);
+  assert.equal(start.description, "Used by the run card's Start run button. In the chat, use netlify-offer-agent-run instead.");
+  const stop = tools.find(tool => tool.name === 'netlify-stop-agent-run');
+  assert.deepEqual(stop._meta.ui.visibility, ['app']);
+  assert.equal(stop.annotations.readOnlyHint, false);
+  assert.equal(stop.annotations.destructiveHint, false);
+});
+
+test('clients that show no cards get no offer, Start run or Stop run tools, but still get the run card tools', async () => {
+  for (const userAgent of ['cursor/1.0', 'openai-mcp/1.0.0 (Codex)', 'claude-code/2.1.0 (cli)']) {
+    const { body } = await rpc('tools/list', {}, true, userAgent);
+    const names = body.result.tools.map((tool: any) => tool.name);
+    for (const name of ['netlify-offer-agent-run', 'netlify-start-agent-run', 'netlify-stop-agent-run']) {
+      assert.ok(!names.includes(name), `${userAgent} should not get ${name}`);
+    }
+    for (const name of ['netlify-open-agent-run', 'netlify-refresh-agent-run', 'netlify-answer-agent-run-question']) {
+      assert.ok(names.includes(name), `${userAgent} should get ${name}`);
+    }
+  }
+  const { body: claude } = await rpc('tools/list', {}, true, 'Claude-User');
+  assert.ok(claude.result.tools.some((tool: any) => tool.name === 'netlify-offer-agent-run'));
+});
+
+test('the offer reads the project and returns the offer for the card without starting anything', async () => {
+  const { body } = await call('netlify-offer-agent-run', offerArgs);
+  assert.equal(body.result.isError, undefined);
+  const offer = body.result.structuredContent;
+  assert.equal(offer.stage, 'offered');
+  assert.equal(offer.siteId, 'site-1');
+  assert.equal(offer.siteName, 'my-site');
+  assert.equal(offer.mode, 'change');
+  assert.equal(offer.prompt, offerArgs.prompt);
+  assert.equal(offer.branch, 'main');
+  assert.equal('deployId' in offer, false);
+  assert.ok(Math.abs(Date.now() - Date.parse(offer.offeredAt)) < 60_000);
+  assert.match(body.result.content[0].text, /^Nothing has started yet\./);
+  assert.match(body.result.content[0].text, /If no card appears in this chat, ask the user whether to start it, then call start-run/);
+  assert.deepEqual(apiCalls.map(c => `${c.method} ${c.path}`), ['GET /api/v1/sites/site-1']);
+});
+
+test('the offer reports a project that does not exist', async () => {
+  siteStatus = 404;
+  const { body } = await call('netlify-offer-agent-run', offerArgs);
+  assert.equal(body.result.isError, true);
+  assert.match(body.result.content[0].text, /No Netlify project was found with that siteId/);
+});
+
+test('Start run posts the run, logs it as started from the card, and returns starting card data', async t => {
+  const info = t.mock.method(log, 'info', () => {});
+  const { body } = await call('netlify-start-agent-run', offerArgs);
+  assert.equal(body.result.isError, undefined);
+  assert.deepEqual(apiCalls, [{
+    method: 'POST', path: '/api/v1/agent_runners?site_id=site-1',
+    body: { prompt: offerArgs.prompt, mode: 'normal', branch: 'main' },
+  }]);
+  const card = body.result.structuredContent;
+  assert.equal(card.runId, runId);
+  assert.equal(card.stage, 'starting');
+  assert.equal(card.mode, 'change');
+  assert.equal(card.title, 'Add a footer');
+  assert.match(body.result.content[0].text, /The user started Agent Runner run run-1 from the card/);
+  const lines = info.mock.calls.filter(c => c.arguments[0] === 'agent runner request').map(c => c.arguments[1] as any);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].domainOperation, 'start-run');
+  assert.equal(lines[0].startedFrom, 'card');
+  assert.equal(lines[0].mode, 'change');
+});
+
+test('Start run reports a refused start as an error with no card data', async () => {
+  startStatus = 403;
+  startBody = { error: 'Upgrade your plan', error_code: 'plan_not_eligible' };
+  const { body } = await call('netlify-start-agent-run', offerArgs);
+  assert.equal(body.result.isError, true);
+  assert.equal(body.result.structuredContent, undefined);
+  assert.match(body.result.content[0].text, /plan can't use Agent Runners.*Upgrade your plan/);
+});
+
+test('Start run without a readable run id returns text only, so the card does not offer a second start', async () => {
+  startBody = { state: 'new' };
+  const { body } = await call('netlify-start-agent-run', offerArgs);
+  assert.equal(body.result.isError, undefined);
+  assert.equal(body.result.structuredContent, undefined);
+  assert.match(body.result.content[0].text, /may have started/);
+});
+
+test('Start run after a server error says it is unconfirmed, with no card data and no error', async () => {
+  startStatus = 504;
+  startBody = { error: 'timeout' };
+  const { body } = await call('netlify-start-agent-run', offerArgs);
+  assert.equal(body.result.isError, undefined);
+  assert.equal(body.result.structuredContent, undefined);
+  assert.match(body.result.content[0].text, /did not confirm whether the run started/);
+});
+
+test('Start run logs how long the offer waited for the click', async t => {
+  const info = t.mock.method(log, 'info', () => {});
+  const offeredAt = new Date(Date.now() - 95_000).toISOString();
+  await call('netlify-start-agent-run', { ...offerArgs, offeredAt });
+  const line = info.mock.calls.find(c => c.arguments[0] === 'agent runner request')?.arguments[1] as any;
+  assert.ok(line.offerAgeSeconds >= 95 && line.offerAgeSeconds < 100, String(line.offerAgeSeconds));
+  assert.equal(apiCalls[0].body && 'offeredAt' in (apiCalls[0].body as object), false, 'offeredAt is not sent to Netlify');
+
+  info.mock.resetCalls();
+  await call('netlify-start-agent-run', { ...offerArgs, offeredAt: 'not a date' });
+  const unreadable = info.mock.calls.find(c => c.arguments[0] === 'agent runner request')?.arguments[1] as any;
+  assert.equal('offerAgeSeconds' in unreadable, false);
+});
+
+test('Stop run stops the run, logs it, and returns the re-read run', async t => {
+  const info = t.mock.method(log, 'info', () => {});
+  snapshot = withRun({ state: 'running' }, { sessions: [{ id: 'sess-1', mode: 'normal', state: 'cancelled' }] });
+  const { body } = await call('netlify-stop-agent-run', { runId });
+  assert.equal(body.result.isError, undefined);
+  assert.deepEqual(apiCalls.map(c => `${c.method} ${c.path}`), [
+    `POST /api/v1/agent_runners/${runId}/stop`, `GET /api/v1/agent_runners/${runId}/snapshot`,
+  ]);
+  assert.equal(body.result.structuredContent.stage, 'stopped');
+  const line = info.mock.calls.find(c => c.arguments[0] === 'agent runner request')?.arguments[1] as any;
+  assert.equal(line.domainOperation, 'stop-run');
+  assert.equal(line.status, 202);
+});
+
+test('Stop run reports a refusal as an error and an unconfirmed stop as text', async () => {
+  stopStatus = 404;
+  const refused = await call('netlify-stop-agent-run', { runId });
+  assert.equal(refused.body.result.isError, true);
+
+  stopStatus = 503;
+  const unconfirmed = await call('netlify-stop-agent-run', { runId });
+  assert.equal(unconfirmed.body.result.isError, undefined);
+  assert.equal(unconfirmed.body.result.structuredContent, undefined);
+  assert.match(unconfirmed.body.result.content[0].text, /did not confirm whether the run stopped/);
+});
+
+test('a refresh from a reopened offer card is logged as restored; a plain refresh is not', async t => {
+  const info = t.mock.method(log, 'info', () => {});
+  await call('netlify-refresh-agent-run', { runId });
+  assert.equal(info.mock.calls.some(c => c.arguments[0] === 'agent run card restored'), false);
+  const { body } = await call('netlify-refresh-agent-run', { runId, restored: true });
+  assert.equal(body.result.structuredContent.runId, runId);
+  assert.equal(info.mock.calls.filter(c => c.arguments[0] === 'agent run card restored').length, 1);
 });

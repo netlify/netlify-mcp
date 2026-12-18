@@ -40,10 +40,15 @@ export const agentRunHtml = String.raw`<!doctype html>
 </head>
 <body>
   <div class="card">
-  <header><h2 id="title">Agent Runner run</h2><button id="refresh" disabled>Refresh</button></header>
+  <header><h2 id="title">Agent Runner run</h2><div class="actions"><button id="stop" type="button" hidden>Stop run</button><button id="refresh" disabled>Refresh</button></div></header>
   <p id="project" class="details"></p>
   <div class="heading"><span id="badge" class="badge"></span><span id="status" role="status">Loading the run…</span></div>
   <p id="notice" role="status"></p>
+  <div id="offer" hidden>
+    <p id="offer-prompt" class="answer"></p>
+    <div class="actions"><button id="start" type="button">Start run</button></div>
+    <p id="offer-note" class="details">Runs use your team's Netlify credits.</p>
+  </div>
   <main id="body">
     <p id="task"></p>
     <ol id="steps"></ol>
@@ -59,10 +64,13 @@ export const agentRunHtml = String.raw`<!doctype html>
     const nodes = {
       title: $('#title'), project: $('#project'), badge: $('#badge'), status: $('#status'),
       notice: $('#notice'), body: $('#body'), task: $('#task'), steps: $('#steps'),
-      answer: $('#answer'), question: $('#question'), links: $('#links'), linkError: $('#link-error'), refresh: $('#refresh'),
+      answer: $('#answer'), question: $('#question'), links: $('#links'), linkError: $('#link-error'), refresh: $('#refresh'), stop: $('#stop'),
       retry: $('#retry'), tryAgain: $('#try-again'), retryNote: $('#retry-note'),
+      offer: $('#offer'), offerPrompt: $('#offer-prompt'), start: $('#start'), offerNote: $('#offer-note'),
     };
     const MINUTE = 60 * 1000;
+    // A host replays the offer when a chat is reopened; past this age it no longer shows Start run.
+    const OFFER_TTL = 30 * MINUTE;
     const START_WINDOW = 5 * MINUTE;
     const START_INTERVAL = 5000;
     // [stop checking at this age, delay between checks before it]
@@ -75,7 +83,33 @@ export const agentRunHtml = String.raw`<!doctype html>
     let form = null, answering = false, answeredRef = null;
     let windowStart = performance.now();
     let lastStage = null, checkedLive = false, finalMessaged = false;
+    // The run offer, until the user starts it. startLocked keeps Start run off when a start may have gone through.
+    let offer = null, starting = false, startLocked = false, startedHere = false;
+    // verified: the run data came from a check this card made. A result from the host can be old (it replays the
+    // original one when a chat is reopened), so until a check returns the card shows no status at all.
+    let verified = false, stopping = false, actionNote = '';
     const pending = new Map();
+
+    // The card's memory of what its Start run button did, so a reopened chat shows that run instead of Start run.
+    // ChatGPT keeps state for each card; elsewhere it is the card's own browser storage, keyed by the offer. Either
+    // can be missing or cleared (another device, Claude on iOS), and then the offer's expiry is the only guard.
+    const memoryKey = () => 'netlify-agent-run-offer:' + offer.siteId + ':' + offer.offeredAt;
+    function recall() {
+      try {
+        const saved = window.openai?.widgetState?.netlifyAgentRun;
+        if (saved?.offeredAt === offer.offeredAt) return saved;
+      } catch {}
+      try {
+        const saved = localStorage.getItem(memoryKey());
+        if (saved) return JSON.parse(saved);
+      } catch {}
+      return null;
+    }
+    function remember(outcome) {
+      const saved = { ...outcome, offeredAt: offer.offeredAt };
+      try { window.openai?.setWidgetState?.({ ...(window.openai.widgetState || {}), netlifyAgentRun: saved }); } catch {}
+      try { localStorage.setItem(memoryKey(), JSON.stringify(saved)); } catch {}
+    }
 
     // The small standard MCP Apps bridge; all authenticated reads go through the host.
     function notify(method, params) {
@@ -118,12 +152,15 @@ export const agentRunHtml = String.raw`<!doctype html>
       const watchedLive = fromCheck && checkedLive;
       if (fromCheck && LIVE.includes(run.stage)) checkedLive = true;
       if (run.stage === lastStage) return;
+      const stageText = startedHere && lastStage === null
+        ? 'The user started Netlify Agent Runner run ' + run.runId + ' from the card. It is ' + run.stage + '.'
+        : 'Netlify Agent Runner run ' + run.runId + ' is ' + run.stage + '.';
       lastStage = run.stage;
       tell('ui/update-model-context', {
         structuredContent: { netlifyAgentRun: {
           runId: run.runId, stage: run.stage, state: run.state, previewUrl: run.previewUrl, dashboardUrl: run.dashboardUrl,
         } },
-        content: [{ type: 'text', text: 'Netlify Agent Runner run ' + run.runId + ' is ' + run.stage + '.' }],
+        content: [{ type: 'text', text: stageText }],
       });
       if (!watchedLive || finalMessaged || (run.stage !== 'ready' && run.stage !== 'failed')) return;
       finalMessaged = true;
@@ -171,6 +208,7 @@ export const agentRunHtml = String.raw`<!doctype html>
         };
       },
       failed: run => ({ label: 'Failed', tone: 'bad', status: run.failureReason || 'The run failed.' }),
+      stopped: () => ({ label: 'Stopped', status: 'The run was stopped.' }),
       ended: () => ({ label: 'Ended', status: 'The run has ended.' }),
     };
     const didntStartView = { label: "Didn't start", tone: 'bad', status: "The run didn't start. Click Refresh to check again." };
@@ -285,15 +323,28 @@ export const agentRunHtml = String.raw`<!doctype html>
 
     function draw(state) {
       const run = data;
-      const view = state.didntStart ? didntStartView : (views[run.stage] ?? views.ended)(run);
       nodes.title.textContent = run.title || 'Agent Runner run';
       nodes.project.textContent = run.siteName || '';
+      if (!verified) {
+        // Nothing about the run's status until this card has checked it.
+        nodes.badge.textContent = '';
+        nodes.badge.hidden = true;
+        nodes.status.textContent = stoppedOnError ? '' : 'Checking the run…';
+        nodes.notice.textContent = stoppedOnError ? 'Could not check the run. ' + stoppedOnError : '';
+        nodes.body.hidden = true;
+        nodes.retry.hidden = true;
+        nodes.stop.hidden = true;
+        return;
+      }
+      const view = state.didntStart ? didntStartView : (views[run.stage] ?? views.ended)(run);
+      nodes.badge.hidden = false;
       nodes.badge.textContent = view.label;
       nodes.badge.dataset.tone = view.tone || '';
       nodes.status.textContent = view.status;
       nodes.notice.textContent = stoppedOnError
         ? 'Could not update the run. ' + stoppedOnError
-        : state.paused ? 'Automatic updates paused — click Refresh to resume.' : '';
+        : actionNote || (state.paused ? 'Automatic updates paused — click Refresh to resume.' : '');
+      nodes.stop.hidden = !LIVE.includes(run.stage) || !!state.didntStart;
       nodes.body.hidden = !!state.didntStart;
       nodes.task.textContent = run.currentTask || '';
       nodes.steps.replaceChildren();
@@ -315,6 +366,11 @@ export const agentRunHtml = String.raw`<!doctype html>
     function schedule() {
       clearTimeout(timer);
       if (!data) return;
+      if (!verified) {
+        draw({});
+        if (ready && !stoppedOnError) refresh();
+        return;
+      }
       const next = plan();
       draw(next);
       if (next.delay && ready && !stoppedOnError && !document.hidden) timer = setTimeout(tick, next.delay);
@@ -328,31 +384,155 @@ export const agentRunHtml = String.raw`<!doctype html>
       stoppedOnError = error.message;
       if (data) draw(plan()); else nodes.status.textContent = 'Could not load the run. ' + error.message;
     }
+    const resultText = result => result?.content?.find(item => item.type === 'text')?.text || '';
     function render(result, fromCheck) {
-      if (result?.isError) throw new Error(result.content?.find(item => item.type === 'text')?.text || 'Please retry.');
+      if (result?.isError) throw new Error(resultText(result) || 'Please retry.');
       if (!result?.structuredContent) return;
+      if (result.structuredContent.stage === 'offered') {
+        // Once a run exists, a replayed offer must not bring Start run back.
+        if (!data) {
+          offer = result.structuredContent;
+          if (ready) showOffer(); else drawOffer();
+        }
+        return;
+      }
+      // A host result never replaces what a check returned.
+      if (!fromCheck && verified) return;
       data = result.structuredContent;
-      inform(data, fromCheck);
+      verified = !!fromCheck;
+      if (verified && !LIVE.includes(data.stage)) actionNote = '';
+      nodes.offer.hidden = true;
+      nodes.refresh.hidden = false;
+      if (verified) inform(data, fromCheck);
       setBusy();
       schedule();
     }
+    // Shows the offer, or the run this card already started from it when the card remembers one.
+    function showOffer() {
+      const saved = recall();
+      if (saved?.runId) {
+        data = { runId: saved.runId, title: null, siteName: offer.siteName };
+        verified = false;
+        nodes.offer.hidden = true;
+        nodes.refresh.hidden = false;
+        setBusy();
+        draw({});
+        refresh({ restored: true });
+        return;
+      }
+      if (saved?.unconfirmed) {
+        startLocked = true;
+        nodes.notice.textContent = 'Could not confirm that this run started. Check recent runs in Netlify, or ask in the chat.';
+      }
+      drawOffer();
+    }
     function setBusy() {
       nodes.refresh.disabled = !ready || !data || refreshing;
+      nodes.stop.disabled = !ready || !verified || stopping;
+      nodes.start.disabled = !ready || !offer || !!data || starting || startLocked;
       if (form) for (const control of form.controls) control.disabled = answering || !ready;
     }
-    async function refresh() {
+
+    const offerStatus = {
+      ask: 'Ready to answer a question about the project.',
+      change: 'Ready to change the code and build a deploy preview.',
+      create: 'Ready to build a new site.',
+    };
+    function drawOffer() {
+      const expired = !(Date.now() - Date.parse(offer.offeredAt) <= OFFER_TTL);
+      nodes.title.textContent = 'Start an Agent Runner run';
+      nodes.project.textContent = offer.siteName || '';
+      nodes.badge.hidden = false;
+      nodes.badge.textContent = 'Not started';
+      nodes.badge.dataset.tone = '';
+      nodes.status.textContent = expired
+        ? 'This offer has expired. Ask in the chat to offer the run again.'
+        : offerStatus[offer.mode] || 'Ready to start.';
+      nodes.body.hidden = true;
+      nodes.refresh.hidden = true;
+      nodes.offer.hidden = false;
+      nodes.offerPrompt.textContent = offer.prompt;
+      nodes.start.hidden = expired;
+      nodes.offerNote.hidden = expired;
+      setBusy();
+    }
+    async function startRun() {
+      if (!ready || !offer || data || starting || startLocked) return;
+      const { siteId, prompt, mode, branch, deployId, offeredAt } = offer;
+      starting = true;
+      setBusy();
+      nodes.notice.textContent = '';
+      try {
+        const result = await request('tools/call', {
+          name: 'netlify-start-agent-run',
+          arguments: { siteId, prompt, mode, offeredAt, ...(branch ? { branch } : {}), ...(deployId ? { deployId } : {}) },
+        });
+        if (result?.isError) {
+          nodes.notice.textContent = 'Could not start the run. ' + (resultText(result) || 'Please retry.');
+        } else if (result?.structuredContent) {
+          startedHere = true;
+          windowStart = performance.now();
+          remember({ runId: result.structuredContent.runId });
+          if (!result.structuredContent.siteName) result.structuredContent.siteName = offer.siteName;
+          render(result, true);
+        } else {
+          startLocked = true;
+          remember({ unconfirmed: true });
+          nodes.notice.textContent = resultText(result) || 'The run may have started. Check recent runs in Netlify.';
+        }
+      } catch (error) {
+        // Unknown whether the run started, so don't invite a second one.
+        startLocked = true;
+        remember({ unconfirmed: true });
+        nodes.notice.textContent = 'Could not confirm that the run started. ' + error.message + ' Ask in the chat to check on it.';
+      } finally {
+        starting = false;
+        setBusy();
+      }
+    }
+    async function refresh({ restored = false } = {}) {
       if (!ready || !data || refreshing) return;
       clearTimeout(timer);
       refreshing = true;
       setBusy();
       try {
-        render(await request('tools/call', { name: 'netlify-refresh-agent-run', arguments: { runId: data.runId } }), true);
+        render(await request('tools/call', {
+          name: 'netlify-refresh-agent-run',
+          arguments: { runId: data.runId, ...(restored ? { restored: true } : {}) },
+        }), true);
       } catch (error) {
         showError(error);
       } finally {
         refreshing = false;
         setBusy();
       }
+    }
+    async function stopRun() {
+      if (!ready || !data || !verified || stopping) return;
+      let refreshAfter = false;
+      stopping = true;
+      actionNote = '';
+      clearTimeout(timer);
+      setBusy();
+      try {
+        const result = await request('tools/call', { name: 'netlify-stop-agent-run', arguments: { runId: data.runId } });
+        if (result?.isError) {
+          actionNote = 'Could not stop the run. ' + (resultText(result) || 'Please retry.');
+        } else if (result?.structuredContent) {
+          render(result, true);
+        } else {
+          actionNote = resultText(result) || 'The run is stopping.';
+          refreshAfter = true;
+        }
+      } catch (error) {
+        actionNote = 'Could not confirm that the run stopped. ' + error.message;
+        refreshAfter = true;
+      } finally {
+        stopping = false;
+        setBusy();
+        schedule();
+      }
+      if (refreshAfter) refresh();
     }
 
     nodes.question.addEventListener('submit', event => {
@@ -373,6 +553,8 @@ export const agentRunHtml = String.raw`<!doctype html>
         nodes.tryAgain.disabled = false;
       }
     });
+    nodes.start.addEventListener('click', startRun);
+    nodes.stop.addEventListener('click', stopRun);
     nodes.refresh.addEventListener('click', () => {
       stoppedOnError = null;
       windowStart = performance.now();
@@ -380,7 +562,7 @@ export const agentRunHtml = String.raw`<!doctype html>
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) return clearTimeout(timer);
-      if (data && LIVE.includes(data.stage) && !stoppedOnError) refresh();
+      if (data && (!verified || LIVE.includes(data.stage)) && !stoppedOnError) refresh();
     });
     window.addEventListener('pagehide', () => clearTimeout(timer));
     request('ui/initialize', {
@@ -389,6 +571,7 @@ export const agentRunHtml = String.raw`<!doctype html>
     }).then(() => {
       notify('ui/notifications/initialized', {});
       ready = true;
+      if (offer && !data) showOffer();
       setBusy();
       schedule();
     }).catch(showError);

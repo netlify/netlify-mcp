@@ -10,7 +10,7 @@ import { bindTools } from "../../src/tools/index.ts";
 import { AGENT_RUNNER_INSTRUCTIONS } from "../../src/tools/agent-runner-tools/agent-runner-utils.ts";
 import { registerClaudeDesignImportTool } from "../../src/tools/design-import/import-claude-design.ts";
 import { userIsAuthenticated, getTokenIdentity } from "../../src/utils/api-networking.ts";
-import { isClaudeMCPClient, isOpenAIMCPClient, isOpenAIOrCodexClient } from "../../src/utils/client-detection.ts";
+import { clientShowsCards, isClaudeMCPClient, isOpenAIMCPClient, isOpenAIOrCodexClient } from "../../src/utils/client-detection.ts";
 import { maskToken, paramsSummary } from "./mcp-server/logging.ts";
 import { log, withLogContext, addLogContext, getRequestId, initLogger, getDeployId, truncateForLog } from "./mcp-server/logger.ts";
 import { withRequestSignals, getNetlify401 } from "./mcp-server/request-signals.ts";
@@ -237,6 +237,11 @@ async function handleMCPPost(req: Request) {
   // selector tool. `?verbose=true` opts in manually; OpenAI's client always
   // gets it, because their app guidelines require each model-callable operation
   // to be individually exposed for review (see isOpenAIMCPClient).
+  // Whether this client gets the card-only Agent Runner tools, so card usage can be read against
+  // the requests that could have shown one.
+  const showsCards = clientShowsCards(req, body);
+  addLogContext({ showsCards });
+
   const explicitlyVerbose = new URL(req.url).searchParams.get('verbose') === 'true';
   const openAIClient = isOpenAIMCPClient(req);
   const verboseMode = explicitlyVerbose || openAIClient;
@@ -276,7 +281,7 @@ async function handleMCPPost(req: Request) {
         log.error('Failed to register deployments app', { err: error });
       }
       try {
-        registerAgentRunApp(server, req);
+        registerAgentRunApp(server, req, showsCards);
       } catch (error) {
         log.error('Failed to register agent run app', { err: error });
       }

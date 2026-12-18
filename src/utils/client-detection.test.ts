@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isClaudeMCPClient, isOpenAIOrCodexClient } from './client-detection.ts';
+import { clientShowsCards, isClaudeMCPClient, isOpenAIOrCodexClient } from './client-detection.ts';
 
 const reqWithUA = (ua?: string) =>
   new Request('https://example.com/mcp', { method: 'POST', headers: ua ? { 'user-agent': ua } : {} });
@@ -45,4 +45,23 @@ test('rejects other agents, a prefix found mid-string, and missing signals', () 
   assert.ok(!isOpenAIOrCodexClient(reqWithUA('codex-cli/1.0')));
   assert.ok(!isOpenAIOrCodexClient(reqWithUA(undefined)));
   assert.ok(!isOpenAIOrCodexClient(undefined));
+});
+
+test('cards: ChatGPT and Claude chat apps by user-agent, any client that declares MCP Apps support', () => {
+  assert.ok(clientShowsCards(reqWithUA('openai-mcp/1.0.0'), {}));
+  assert.ok(clientShowsCards(reqWithUA('Claude-User'), {}));
+  const ui = { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } };
+  assert.ok(clientShowsCards(reqWithUA('some-editor/1.0'), { method: 'initialize', params: { capabilities: ui } }));
+  assert.ok(clientShowsCards(reqWithUA('some-editor/1.0'), {
+    method: 'tools/list', params: { _meta: { 'io.modelcontextprotocol/clientCapabilities': ui } },
+  }));
+});
+
+test('cards: not for Codex, Claude Code, other clients, or the local server', () => {
+  assert.ok(!clientShowsCards(reqWithUA('openai-mcp/1.0.0 (Codex)'), {}));
+  assert.ok(!clientShowsCards(reqWithUA('codex-mcp-client/0.162.0'), {}));
+  assert.ok(!clientShowsCards(reqWithUA('claude-code/2.1.196 (cli)'), {}));
+  assert.ok(!clientShowsCards(reqWithUA('cursor/1.0'), { method: 'tools/list', params: {} }));
+  assert.ok(!clientShowsCards(reqWithUA('cursor/1.0'), { method: 'initialize', params: { capabilities: { extensions: {} } } }));
+  assert.ok(!clientShowsCards(undefined, {}));
 });

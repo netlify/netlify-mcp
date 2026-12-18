@@ -415,11 +415,12 @@ test('the grouped agent-runner write tool leads with the summary, and other grou
   }
 });
 
-test('the server instructions carry the hand-off rule and how to start a run', async () => {
+test('the server instructions carry the hand-off rule and how to offer or start a run', async () => {
   const { AGENT_RUNNER_INSTRUCTIONS, HANDOFF_RULE } = await import('./agent-runner-utils.ts');
 
   assert.ok(AGENT_RUNNER_INSTRUCTIONS.includes(HANDOFF_RULE));
-  assert.match(AGENT_RUNNER_INSTRUCTIONS, /start-run/);
+  assert.match(AGENT_RUNNER_INSTRUCTIONS, /If netlify-offer-agent-run is in your tools/);
+  assert.match(AGENT_RUNNER_INSTRUCTIONS, /Otherwise, ask the user before you call the Agent Runner start-run operation/);
   assert.match(AGENT_RUNNER_INSTRUCTIONS, /create-new-project/);
 });
 
@@ -432,6 +433,21 @@ test('the hand-off text makes working on code the agent can reach the default', 
   for (const text of [HANDOFF_RULE, AGENT_RUNNER_TOOL_SUMMARY, AGENT_RUNNER_INSTRUCTIONS]) {
     assert.doesNotMatch(text, /desktop chat app|open a folder on the user's computer/);
   }
+});
+
+test('start-run points at the offer card only when the client has it, in its description and its prompt field', async () => {
+  const { startRunDomainTool } = await import('./start-run.ts');
+  const { OFFER_RULE, AGENT_RUNNER_TOOL_SUMMARY, AGENT_RUNNER_INSTRUCTIONS } = await import('./agent-runner-utils.ts');
+
+  assert.ok(startRunDomainTool.description?.includes(OFFER_RULE));
+  assert.ok(startRunDomainTool.inputSchema.shape.prompt.description?.includes(OFFER_RULE));
+  // The local server and clients without cards don't list the offer tool, so it is never named unconditionally.
+  for (const text of [OFFER_RULE, AGENT_RUNNER_TOOL_SUMMARY, AGENT_RUNNER_INSTRUCTIONS]) {
+    const mentions = text.match(/netlify-offer-agent-run/g) ?? [];
+    const conditional = text.match(/If netlify-offer-agent-run is in your tools/g) ?? [];
+    assert.ok(mentions.length > 0 && mentions.length === conditional.length, text);
+  }
+  assert.match(OFFER_RULE, /Otherwise, or when an offer showed no card, get the user's go-ahead before you call start-run/);
 });
 
 test('start-run carries the prompt context note in its description and its prompt field', async () => {
@@ -603,6 +619,7 @@ test('start-run with a request logs one outcome line without the prompt', async 
   assert.equal(lines[0].mode, 'create');
   assert.equal(lines[0].status, 201);
   assert.equal('errorCode' in lines[0], false);
+  assert.equal('startedFrom' in lines[0], false);
   assert.ok(!String(logMock.mock.calls[0].arguments[0]).includes(startRunInput.prompt));
 });
 

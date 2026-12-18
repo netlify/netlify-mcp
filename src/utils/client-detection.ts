@@ -56,6 +56,23 @@ export function isOpenAIOrCodexClient(req?: Request): boolean {
     || userAgent.startsWith(CODEX_MCP_USER_AGENT_PREFIX);
 }
 
+// Whether the client can show an MCP Apps card, so the tools that only make sense from a card
+// (offering a run, and the card's Start run and Stop run buttons) can be left out everywhere else.
+// A client that declares the MCP Apps extension says so in its capabilities: on every request
+// under the 2026-07-28 protocol, and only on `initialize` before it. The stateless server can't
+// carry that forward, so it also recognizes the two chat apps known to show cards, ChatGPT and
+// Claude's chat apps, by user-agent. Claude Code and Codex show no cards and don't match.
+const MCP_APPS_EXTENSION = 'io.modelcontextprotocol/ui';
+
+export function clientShowsCards(req: Request | undefined, body: any): boolean {
+  const capabilities = body?.params?._meta?.['io.modelcontextprotocol/clientCapabilities'] ?? body?.params?.capabilities;
+  if (capabilities?.extensions?.[MCP_APPS_EXTENSION]) return true;
+  if (!req) return false;
+  // Codex's hosted client also sends openai-mcp, as `openai-mcp/1.0.0 (Codex)`.
+  if (isOpenAIMCPClient(req)) return !normalizedUserAgent(req).includes('codex');
+  return isClaudeMCPClient(req, body);
+}
+
 function normalizedUserAgent(req?: Request): string {
   return (req?.headers.get('user-agent') ?? '').trim().toLowerCase();
 }
