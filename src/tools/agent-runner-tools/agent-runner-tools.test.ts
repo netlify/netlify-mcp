@@ -114,6 +114,62 @@ test('summarizeRun sends an authorization request to the dashboard', async () =>
   assert.match(summary.nextStep, /connect a service/);
 });
 
+const waitingOnAuthorization = (payload: unknown, siteName: string | null = 'my-site') =>
+  snapshot({
+    agent_runner: { id: 'run-1', state: 'await_input', site_name: siteName },
+    sessions: [
+      {
+        id: 'sess-1',
+        state: 'await_input',
+        interactions: { 'ref-1': { type: 'authorization', status: 'pending', payload: payload as unknown[] } },
+      },
+    ],
+  });
+
+const connectLink = (surface: string) =>
+  `https://app.netlify.com/projects/my-site/connections?connector=mailchimp&surface=${surface}&source=mcp`;
+
+test('summarizeRun links the Connectors page for the service an authorization names', async () => {
+  const { summarizeRun } = await import('./agent-runner-utils.ts');
+
+  const summary = summarizeRun(waitingOnAuthorization({ service: 'mailchimp' }));
+
+  assert.deepEqual(summary.pendingConnection, {
+    service: 'mailchimp',
+    links: [{ surface: 'agent', url: connectLink('agent') }],
+  });
+  assert.match(summary.nextStep, /pendingConnection\.links/);
+  assert.match(summary.nextStep, /resumes on its own/);
+  assert.match(summary.nextStep, /skip it with answer-run-question/);
+  assert.ok(!summary.nextStep.includes('mailchimp'));
+});
+
+test('summarizeRun links each use an authorization asks for', async () => {
+  const { summarizeRun } = await import('./agent-runner-utils.ts');
+
+  const liveApp = summarizeRun(waitingOnAuthorization({ service: 'mailchimp', surface: 'runtime' }));
+  const both = summarizeRun(waitingOnAuthorization({ service: 'mailchimp', surface: 'both' }));
+
+  assert.deepEqual(liveApp.pendingConnection?.links, [{ surface: 'runtime', url: connectLink('runtime') }]);
+  assert.deepEqual(both.pendingConnection?.links, [
+    { surface: 'agent', url: connectLink('agent') },
+    { surface: 'runtime', url: connectLink('runtime') },
+  ]);
+});
+
+test('summarizeRun links nothing for a service it cannot name or a project it cannot place', async () => {
+  const { summarizeRun } = await import('./agent-runner-utils.ts');
+
+  for (const summary of [
+    summarizeRun(waitingOnAuthorization({ service: 'mailchimp&source=evil' })),
+    summarizeRun(waitingOnAuthorization({ service: 'mailchimp' }, null)),
+    summarizeRun(waitingOnAuthorization([])),
+  ]) {
+    assert.equal(summary.pendingConnection, null);
+    assert.match(summary.nextStep, /Send them to dashboardUrl/);
+  }
+});
+
 test('summarizeRun surfaces the answer for a done ask-mode run', async () => {
   const { summarizeRun } = await import('./agent-runner-utils.ts');
 

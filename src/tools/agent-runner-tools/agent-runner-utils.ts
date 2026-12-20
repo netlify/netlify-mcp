@@ -1,6 +1,7 @@
 import { authenticatedFetch, getAPIJSONResult, NetlifyApiError } from '../../utils/api-networking.js';
 import { log } from '../../../netlify/functions/mcp-server/logger.js';
-import type { NetlifyAgentRunnerSnapshotResponse } from '../../utils/api-types.js';
+import type { NetlifyAgentRunnerInteraction, NetlifyAgentRunnerSnapshotResponse } from '../../utils/api-types.js';
+import { connectUrl, SURFACES, type Surface } from '../connector-tools/connector-utils.js';
 
 // Used in start-run's description and its `prompt` field description (PROMPT_CONTEXT_NOTE and
 // FOLLOW_UP_CONTEXT_NOTE likewise): the grouped tool surface (non-OpenAI clients) shows only
@@ -196,8 +197,27 @@ export interface AgentRunSummary {
     creditLimitMessage: string | null;
   } | null;
   pendingQuestion: { sessionId: string; refId: string; type: string | null; questions: unknown[] } | null;
+  /** The service the agent waits for the user to connect, with a link to the Connectors page per use it asked for. */
+  pendingConnection: { service: string; links: { surface: Surface; url: string }[] } | null;
   nextStep: string;
   untrustedFieldsNote: string;
+}
+
+const SERVICE_SLUG = /^[a-z0-9][a-z0-9_-]*$/i;
+
+// The service comes from the run, so only a plain slug makes it into a link.
+function connectionAsked(
+  { type, payload }: NetlifyAgentRunnerInteraction,
+  siteName: string | null | undefined,
+): AgentRunSummary['pendingConnection'] {
+  const asked: unknown = payload;
+  if (type !== 'authorization' || !siteName || !asked || typeof asked !== 'object') return null;
+
+  const { service, surface } = asked as { service?: unknown; surface?: unknown };
+  if (typeof service !== 'string' || !SERVICE_SLUG.test(service)) return null;
+
+  const surfaces: Surface[] = surface === 'both' ? [...SURFACES] : [surface === 'runtime' ? 'runtime' : 'agent'];
+  return { service, links: surfaces.map((name) => ({ surface: name, url: connectUrl(siteName, service, name) })) };
 }
 
 export function summarizeRun(snapshot: NetlifyAgentRunnerSnapshotResponse): AgentRunSummary {
@@ -210,6 +230,7 @@ export function summarizeRun(snapshot: NetlifyAgentRunnerSnapshotResponse): Agen
   const dashboardUrl = runDashboardUrl(runner.site_name, runId);
 
   let pendingQuestion: AgentRunSummary['pendingQuestion'] = null;
+  let pendingConnection: AgentRunSummary['pendingConnection'] = null;
   for (const waiting of [...(snapshot.sessions ?? [])].reverse()) {
     if (waiting.state !== 'await_input') continue;
     const pending = Object.entries(waiting.interactions ?? {}).find(([, interaction]) => interaction.status === 'pending');
@@ -220,6 +241,7 @@ export function summarizeRun(snapshot: NetlifyAgentRunnerSnapshotResponse): Agen
         type: pending[1].type ?? null,
         questions: pending[1].payload ?? [],
       };
+      pendingConnection = connectionAsked(pending[1], runner.site_name);
       break;
     }
   }
@@ -239,6 +261,9 @@ export function summarizeRun(snapshot: NetlifyAgentRunnerSnapshotResponse): Agen
   let nextStep: string;
   if (activity === 'active' || state === 'new' || state === 'running') {
     nextStep = `The run is still working. Tell the user it is in progress and offer to check again later. Do not call get-run repeatedly in the same turn.`;
+  } else if (state === 'await_input' && pendingConnection) {
+    nextStep =
+      'The agent needs the user to connect a service. Give them each url in pendingConnection.links; the run resumes on its own once the service is connected. Or skip it with answer-run-question.';
   } else if (state === 'await_input' && pendingQuestion) {
     nextStep =
       pendingQuestion.type && pendingQuestion.type !== 'question'
@@ -269,6 +294,7 @@ export function summarizeRun(snapshot: NetlifyAgentRunnerSnapshotResponse): Agen
     prUrl: runner.pr_url ?? null,
     latestSession,
     pendingQuestion,
+    pendingConnection,
     nextStep,
     untrustedFieldsNote: UNTRUSTED_FIELDS_NOTE,
   };

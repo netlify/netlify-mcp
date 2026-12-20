@@ -104,3 +104,36 @@ export type NetlifyAgentRunnerSnapshotResponse = {
   /** Oldest first. */
   sessions?: NetlifyAgentRunnerSessionResponse[];
 };
+
+/** A connector's state for one of its uses. */
+export type NetlifyConnectionState = {
+  connected?: boolean;
+  needs_reconsent?: boolean;
+  connected_at?: string | null;
+  external_label?: string | null;
+};
+
+/** One connector of a project. Without `surfaces`, the entry's own state is the agent's. */
+export type NetlifySiteConnection = NetlifyConnectionState & {
+  service: string;
+  name?: string;
+  surfaces?: (NetlifyConnectionState & { name: 'agent' | 'runtime' })[];
+};
+
+/** `GET /api/v1/sites/{site_id}/connections` — not in the published spec. */
+export type NetlifySiteConnectionsResponse = {
+  connections?: NetlifySiteConnection[];
+};
+
+/** `GET /api/v1/user/connections` — not in the published spec. */
+export type NetlifyUserConnectionsResponse = {
+  connections?: {
+    connection_id: string;
+    service: string;
+    name?: string;
+    external_label?: string | null;
+    connected_at?: string | null;
+    needs_reconsent?: boolean;
+    used_in?: { projects?: { name: string }[]; hidden_count?: number }[];
+  }[];
+};

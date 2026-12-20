@@ -50,7 +50,7 @@ export const answerRunQuestionDomainTool: DomainTool<typeof answerRunQuestionPar
   domain: 'agent-runner',
   operation: 'answer-run-question',
   description:
-    "Answer a question an Agent Runner run is waiting on, so the run resumes. Get the sessionId, refId, and the questions from get-run's pendingQuestion, ask the user, then pass either answers (one entry per question, in order) or skip: true, not both. A request to connect a service can only be skipped, with an optional instruction for the agent. The user connects services from the run's dashboard link.",
+    "Answer a question an Agent Runner run is waiting on, so the run resumes. Get the sessionId, refId, and the questions from get-run's pendingQuestion, ask the user, then pass either answers (one entry per question, in order) or skip: true, not both. A request to connect a service can only be skipped, with an optional instruction for the agent. The user connects the service from get-run's pendingConnection links, or from the run's dashboard link.",
   inputSchema: answerRunQuestionParamsSchema,
   toolAnnotations: {
     readOnlyHint: false,
