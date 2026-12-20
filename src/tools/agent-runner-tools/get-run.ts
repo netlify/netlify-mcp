@@ -9,7 +9,7 @@ const getRunParamsSchema = z.object({
 export const getRunDomainTool: DomainTool<typeof getRunParamsSchema> = {
   domain: 'agent-runner',
   operation: 'get-run',
-  description: `Check an Agent Runner run. Returns its status, the answer (for an ask run) or the deploy preview link (for a change or create run), any question the agent is waiting on, what to do next, and a link to the run in the Netlify dashboard. Do not call this in a loop while the run is active: tell the user it is in progress and check again later. ${UNTRUSTED_FIELDS_NOTE}`,
+  description: `Check an Agent Runner run. Returns its status, the answer (for an ask run) or the deploy preview link (for a change or create run), any question the agent is waiting on, the links that connect a service it is waiting for, what to do next, and a link to the run in the Netlify dashboard. Do not call this in a loop while the run is active: tell the user it is in progress and check again later. ${UNTRUSTED_FIELDS_NOTE}`,
   inputSchema: getRunParamsSchema,
   toolAnnotations: {
     readOnlyHint: true,
