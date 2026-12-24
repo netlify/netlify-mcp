@@ -9,8 +9,8 @@ import { SUPPORTED_SCOPES } from './oauth-config.ts';
 // absolute, same-origin https URLs.
 const ISSUER = 'https://mcp.netlify.example.com';
 process.env.OAUTH_ISSUER = ISSUER;
-// Canonical form WHATWG URL produces (bare origin gains a trailing slash).
-const CANONICAL_ISSUER = new URL(ISSUER).toString(); // 'https://mcp.netlify.example.com/'
+// Canonical form without a trailing slash per RFC 8414 / strict OAuth 2.1 clients.
+const CANONICAL_ISSUER = new URL(ISSUER).toString().replace(/\/+$/, ''); // 'https://mcp.netlify.example.com'
 
 function sameOrigin(url: string): boolean {
   return new URL(url).origin === new URL(CANONICAL_ISSUER).origin;
@@ -27,9 +27,9 @@ test('AS metadata: all endpoints are absolute and share the issuer origin', () =
     assert.ok(/^https?:\/\//.test(url), `expected absolute URL, got ${url}`);
     assert.ok(sameOrigin(url), `expected ${url} to share origin with ${CANONICAL_ISSUER}`);
   }
-  assert.equal(md.authorization_endpoint, `${CANONICAL_ISSUER}oauth-server/auth`);
-  assert.equal(md.token_endpoint, `${CANONICAL_ISSUER}oauth-server/token`);
-  assert.equal(md.registration_endpoint, `${CANONICAL_ISSUER}oauth-server/reg`);
+  assert.equal(md.authorization_endpoint, `${CANONICAL_ISSUER}/oauth-server/auth`);
+  assert.equal(md.token_endpoint, `${CANONICAL_ISSUER}/oauth-server/token`);
+  assert.equal(md.registration_endpoint, `${CANONICAL_ISSUER}/oauth-server/reg`);
 });
 
 test('AS metadata: PKCE S256 is the only advertised challenge method', () => {
@@ -80,7 +80,7 @@ test('AS metadata: advertises no OIDC-only or unimplemented endpoints/fields', (
 
 test('PRM: resource is the /mcp path under the issuer, AS points back to issuer', () => {
   const prm = buildProtectedResourceMetadata();
-  assert.equal(prm.resource, `${CANONICAL_ISSUER}mcp`);
+  assert.equal(prm.resource, `${CANONICAL_ISSUER}/mcp`);
   assert.deepEqual(prm.authorization_servers, [CANONICAL_ISSUER]);
   assert.deepEqual(prm.bearer_methods_supported, ['header']);
   assert.deepEqual(prm.scopes_supported, SUPPORTED_SCOPES);
@@ -99,7 +99,7 @@ test('metadata reflects a localhost issuer as http (scheme follows the issuer)',
   process.env.OAUTH_ISSUER = 'http://localhost:8888';
   try {
     const md = buildAuthServerMetadata();
-    assert.equal(md.issuer, 'http://localhost:8888/');
+    assert.equal(md.issuer, 'http://localhost:8888');
     assert.equal(md.token_endpoint, 'http://localhost:8888/oauth-server/token');
   } finally {
     process.env.OAUTH_ISSUER = prev;

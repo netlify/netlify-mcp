@@ -50,7 +50,7 @@ test('serves RFC 8414 AS metadata as JSON', async () => {
   const r = await call('GET', '/.well-known/oauth-authorization-server');
   assert.equal(r.status, 200);
   assert.match(r.contentType, /application\/json/);
-  assert.equal(r.json.issuer, 'https://mcp.netlify.example.com/');
+  assert.equal(r.json.issuer, 'https://mcp.netlify.example.com');
   assert.deepEqual(r.json.code_challenge_methods_supported, ['S256']);
 });
 
@@ -59,7 +59,7 @@ test('AS metadata is reachable at the function-prefixed well-known path too', as
   // a prefixed path; endsWith matching must still resolve it.
   const r = await call('GET', '/oauth-server/.well-known/oauth-authorization-server');
   assert.equal(r.status, 200);
-  assert.equal(r.json.issuer, 'https://mcp.netlify.example.com/');
+  assert.equal(r.json.issuer, 'https://mcp.netlify.example.com');
 });
 
 test('openid-configuration is a byte-identical alias of the AS metadata', async () => {
@@ -73,7 +73,7 @@ test('serves RFC 9728 protected-resource metadata as JSON', async () => {
   const r = await call('GET', '/.well-known/oauth-protected-resource/mcp');
   assert.equal(r.status, 200);
   assert.equal(r.json.resource, 'https://mcp.netlify.example.com/mcp');
-  assert.deepEqual(r.json.authorization_servers, ['https://mcp.netlify.example.com/']);
+  assert.deepEqual(r.json.authorization_servers, ['https://mcp.netlify.example.com']);
 });
 
 test('CORS preflight returns 204', async () => {
