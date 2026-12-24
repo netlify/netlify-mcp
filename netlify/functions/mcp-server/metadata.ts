@@ -13,7 +13,7 @@ import {
 // a localhost issuer these come out http, and on a deployed issuer https, with
 // no post-processing needed.
 function abs(path: string): string {
-  return new URL(path, getOAuthIssuer()).toString();
+  return new URL(path, `${getOAuthIssuer()}/`).toString();
 }
 
 /**

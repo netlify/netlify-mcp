@@ -203,9 +203,9 @@ export function getOAuthIssuer(): string {
   // and made strict clients like Codex reject the callback). Idempotent, and a
   // no-op for issuers that already include a path or trailing slash.
   try {
-    return new URL(raw).toString();
+    return new URL(raw).toString().replace(/\/+$/, '');
   } catch {
-    return raw;
+    return raw.replace(/\/+$/, '');
   }
 }
 
