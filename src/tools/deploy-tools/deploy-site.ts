@@ -237,6 +237,15 @@ function zipFiles({ directory, zipPath }: { directory: string; zipPath: string; 
       resolve({ zipPath });
     });
 
+    // The zip is written inside deployDirectory, so a missing or read-only
+    // directory fails here. Without this listener the stream's 'error' event
+    // is unhandled and takes down the whole server process.
+    output.on("error", function (err: any) {
+      appendErrorToLog(`Failed to write zip file: ${err}`);
+      archive.abort();
+      reject(err);
+    });
+
     // Good practice to catch this error explicitly
     archive.on("error", function (err: any) {
       appendErrorToLog(`Failed to zip files: ${err}`);

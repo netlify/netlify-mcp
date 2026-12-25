@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 test('remote deploy-site builds a proxy URL with no double slash', async () => {
   // A bare-origin issuer is what production uses; getOAuthIssuer()
@@ -22,4 +25,19 @@ test('remote deploy-site builds a proxy URL with no double slash', async () => {
     proxyUrl.startsWith('https://netlify-mcp.netlify.app/proxy/'),
     `proxy URL must hit the /proxy/:token/* route, got: ${proxyUrl}`,
   );
+});
+
+test('deploy-site rejects a missing deploy directory instead of crashing the server', async () => {
+  const { zipAndBuild } = await import('./deploy-site.ts');
+  const parent = await mkdtemp(path.join(tmpdir(), 'netlify-mcp-deploy-'));
+  try {
+    // If the write-stream error went unhandled, the test process itself would
+    // exit here with an uncaught ENOENT rather than reaching the assertion.
+    await assert.rejects(
+      zipAndBuild({ deployDirectory: path.join(parent, 'does-not-exist'), siteId: 'site-123' }),
+      /Failed to deploy site: .*ENOENT/,
+    );
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
 });
