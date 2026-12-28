@@ -53,7 +53,7 @@
     "@netlify/open-api": "^2.65.0",
     "@types/node": "^22.15.32",
     "fflate": "0.8.3",
-    "pkg-pr-new": "^0.0.88",
+    "pkg-pr-new": "^0.0.96",
     "tsup": "^8.4.0",
     "typescript": "^7.0.0"
   }
