@@ -193,10 +193,10 @@ const timeWindowParams = (fromTS: number, toTS: number): URLSearchParams => {
 
 // ---- API Methods ----
 
-// The observability API answers 401 with this message when the requested window
-// reaches further back than the team plan's log retention. It is a plan limit,
-// not an auth failure: the request handler confirms the token before any sign-in
-// prompt.
+// The observability API answers with this message when the requested window
+// reaches further back than the team plan's log retention. Its status is moving
+// from 401 to 400, so both are accepted. It is a plan limit, not an auth failure:
+// the request handler confirms the token before any sign-in prompt.
 export const OUT_OF_BOUNDS_MSG = 'requested window out of bounds';
 
 const OUT_OF_BOUNDS_GUIDANCE =
@@ -227,8 +227,8 @@ const parseApiMessage = (text: string): string | undefined => {
 export const classifyFailure = (status: number, text: string): Error => {
   // Classify on the full message; cap only the detail that reaches the agent.
   const msg = parseApiMessage(text);
-  if (status === 401 && msg?.toLowerCase().includes(OUT_OF_BOUNDS_MSG)) {
-    return new NetlifyApiError(401, `${OUT_OF_BOUNDS_MSG}: ${OUT_OF_BOUNDS_GUIDANCE}`);
+  if ((status === 400 || status === 401) && msg?.toLowerCase().includes(OUT_OF_BOUNDS_MSG)) {
+    return new NetlifyApiError(status, `${OUT_OF_BOUNDS_MSG}: ${OUT_OF_BOUNDS_GUIDANCE}`);
   }
 
   return new NetlifyApiError(status, `Observability API error (HTTP ${status})${msg ? `: ${capDetail(msg)}` : ''}`);

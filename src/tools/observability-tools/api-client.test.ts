@@ -28,24 +28,26 @@ const stubFetch = (status: number, body: string) => {
 const callLists = () =>
   getLists('site-123', 1, 2, { name: 'edge_requests_logs', page: 1, per_page: 1 }, incoming());
 
-test('a 401 "requested window out of bounds" is a client error with guidance', async () => {
-  const paths = stubFetch(401, JSON.stringify({ code: 401, msg: OUT_OF_BOUNDS_MSG, error_id: 'x' }));
+for (const status of [400, 401]) {
+  test(`a ${status} "requested window out of bounds" is a client error with guidance`, async () => {
+    const paths = stubFetch(status, JSON.stringify({ code: status, msg: OUT_OF_BOUNDS_MSG, error_id: 'x' }));
 
-  await withRequestSignals(async () => {
-    const err = await callLists().then(() => null, (e: unknown) => e);
-    assert.ok(err instanceof NetlifyApiError, `expected NetlifyApiError, got ${String(err)}`);
-    assert.equal(err.status, 401);
-    assert.match(err.message, /requested window out of bounds/);
-    assert.match(err.message, /retention/);
-    assert.match(err.message, /to_ts/);
-    assert.doesNotMatch(err.message, /Move from_ts later/);
-    // The dispatcher classifies NetlifyApiError < 500 as a warning; this is the
-    // bit that keeps plan-limit rejections out of the failure-rate monitor.
-    assert.ok(err.status < 500);
-    // The client makes no /user call of its own.
-    assert.ok(!paths.includes('/api/v1/user'));
+    await withRequestSignals(async () => {
+      const err = await callLists().then(() => null, (e: unknown) => e);
+      assert.ok(err instanceof NetlifyApiError, `expected NetlifyApiError, got ${String(err)}`);
+      assert.equal(err.status, status);
+      assert.match(err.message, /requested window out of bounds/);
+      assert.match(err.message, /retention/);
+      assert.match(err.message, /to_ts/);
+      assert.doesNotMatch(err.message, /Move from_ts later/);
+      // The dispatcher classifies NetlifyApiError < 500 as a warning; this is the
+      // bit that keeps plan-limit rejections out of the failure-rate monitor.
+      assert.ok(err.status < 500);
+      // The client makes no /user call of its own.
+      assert.ok(!paths.includes('/api/v1/user'));
+    });
   });
-});
+}
 
 test('the out-of-bounds match ignores casing and extra words', async () => {
   stubFetch(401, JSON.stringify({ code: 401, msg: 'Requested window out of bounds: from_ts too old' }));
