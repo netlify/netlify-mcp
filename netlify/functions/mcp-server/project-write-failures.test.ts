@@ -15,7 +15,23 @@ afterEach(() => mock.restoreAll());
 
 type Surface = 'grouped' | 'granular';
 
-async function postToolCall(surface: Surface, operation: string, params: Record<string, unknown>) {
+// A 2026-07-28 request is answered after the tool has run. A 2025-era one streams
+// its reply, so the handler can return before it sees a 401 from the tool.
+const MODERN = '2026-07-28';
+const ENVELOPE = {
+  'io.modelcontextprotocol/protocolVersion': MODERN,
+  'io.modelcontextprotocol/clientInfo': { name: 'test-client', version: '1.0.0' },
+  'io.modelcontextprotocol/clientCapabilities': {},
+};
+
+async function postToolCall(
+  surface: Surface,
+  operation: string,
+  params: Record<string, unknown>,
+  protocolVersion = '2025-11-25',
+) {
+  const name = surface === 'granular' ? `netlify-project-${operation}` : 'netlify-project-services-updater';
+  const modern = protocolVersion === MODERN;
   return mcp(
     new Request('https://mcp.example.com/mcp', {
       method: 'POST',
@@ -23,7 +39,8 @@ async function postToolCall(surface: Surface, operation: string, params: Record<
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
         Authorization: 'Bearer nfp_write_failures_test',
-        'mcp-protocol-version': '2025-11-25',
+        'mcp-protocol-version': protocolVersion,
+        ...(modern ? { 'Mcp-Method': 'tools/call', 'Mcp-Name': name } : {}),
         'user-agent': surface === 'granular' ? 'openai-mcp/1.0.0' : 'test-client',
       },
       body: JSON.stringify({
@@ -31,7 +48,8 @@ async function postToolCall(surface: Surface, operation: string, params: Record<
         id: 1,
         method: 'tools/call',
         params: {
-          name: surface === 'granular' ? `netlify-project-${operation}` : 'netlify-project-services-updater',
+          ...(modern ? { _meta: ENVELOPE } : {}),
+          name,
           arguments: surface === 'granular' ? params : { selectSchema: { operation, params } },
         },
       }),
@@ -40,8 +58,8 @@ async function postToolCall(surface: Surface, operation: string, params: Record<
   );
 }
 
-async function callTool(surface: Surface, operation: string, params: Record<string, unknown>) {
-  const response = await postToolCall(surface, operation, params);
+async function callTool(...args: Parameters<typeof postToolCall>) {
+  const response = await postToolCall(...args);
   const text = await response.text();
   const framed = text.match(/^event: message\ndata: (.*)$/m);
   return JSON.parse(framed ? framed[1] : text).result;
@@ -49,6 +67,21 @@ async function callTool(surface: Surface, operation: string, params: Record<stri
 
 const respondWith = (status: number, body: string) =>
   mock.method(globalThis, 'fetch', async () => new Response(body, { status }));
+
+// The token passes the check on arrival, the write gets a 401, and the handler's
+// second /user check gets `confirm`. Returns the API calls made, in order.
+function respondToWrite({ confirm }: { confirm: number }) {
+  const calls: string[] = [];
+  mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname !== 'api.netlify.com') return new Response('', { status: 404 });
+    const call = url.pathname === '/api/v1/user' ? 'user' : 'write';
+    const status = call === 'write' ? 401 : calls.includes('write') ? confirm : 200;
+    calls.push(call);
+    return new Response(JSON.stringify({ id: 'user-1', message: 'nope' }), { status });
+  });
+  return calls;
+}
 
 const failures: Array<{
   name: string;
@@ -145,23 +178,21 @@ for (const surface of ['grouped', 'granular'] as const) {
   ]) {
     // A 401 isn't always a bad token (a plan limit, say): /user decides.
     test(`${surface}: ${operation} on a 401 with a valid token is an error result`, async () => {
-      mock.method(globalThis, 'fetch', async (url: string | URL | Request) =>
-        String(url).includes('/api/v1/user')
-          ? new Response(JSON.stringify({ id: 'user-1' }), { status: 200 })
-          : new Response(JSON.stringify({ message: 'nope' }), { status: 401 }),
-      );
+      const calls = respondToWrite({ confirm: 200 });
 
-      const result = await callTool(surface, operation, params);
+      const result = await callTool(surface, operation, params, MODERN);
 
+      assert.deepEqual(calls, ['user', 'write', 'user']);
       assert.equal(result.isError, true, JSON.stringify(result));
       assert.match(result.content[0].text, /401/);
     });
 
     test(`${surface}: ${operation} on a 401 with a rejected token asks the client to sign in`, async () => {
-      respondWith(401, JSON.stringify({ message: 'nope' }));
+      const calls = respondToWrite({ confirm: 401 });
 
-      const response = await postToolCall(surface, operation, params);
+      const response = await postToolCall(surface, operation, params, MODERN);
 
+      assert.deepEqual(calls, ['user', 'write', 'user']);
       assert.equal(response.status, 401);
     });
   }
