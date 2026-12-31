@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import type { DomainTool } from '../types.js';
 import {
-  ambiguousSurface,
   connectorsPageUrl,
   connectUrl,
   fetchProjectConnectors,
@@ -22,7 +21,7 @@ const connectConnectorParamsSchema = z.object({
   surface: z
     .enum(SURFACES)
     .optional()
-    .describe(`What will use the service. ${SURFACE_NOTE} Leave it out to connect the only use that is left.`),
+    .describe(`What will use the service. ${SURFACE_NOTE} Defaults to 'agent'.`),
 });
 
 export const connectConnectorDomainTool: DomainTool<typeof connectConnectorParamsSchema> = {
@@ -38,7 +37,8 @@ export const connectConnectorDomainTool: DomainTool<typeof connectConnectorParam
     destructiveHint: false,
     idempotentHint: true,
   },
-  cb: async ({ siteId, service, surface }, { request }) => {
+  // Agent runs unless the live app is named: connecting that one reaches every visitor.
+  cb: async ({ siteId, service, surface = 'agent' }, { request }) => {
     const [site, connectors] = await Promise.all([
       fetchSiteName(siteId, request),
       fetchProjectConnectors(siteId, request),
@@ -52,12 +52,8 @@ export const connectConnectorDomainTool: DomainTool<typeof connectConnectorParam
     }
 
     const { service: slug, name } = connector;
-    const left = connector.surfaces.filter(({ status }) => status !== 'connected');
-    if (!surface && left.length > 1) return ambiguousSurface(name);
-
-    const target = surface ? surfaceOf(connector, surface) : left[0];
-    if (surface && !target) return `${name} can't be connected to ${SURFACE_USERS[surface]}.`;
-    if (!target) return JSON.stringify({ service: slug, name, status: 'connected' });
+    const target = surfaceOf(connector, surface);
+    if (!target) return `${name} can't be connected to ${SURFACE_USERS[surface]}.`;
     if (target.status === 'connected') {
       return JSON.stringify({ service: slug, name, surface: target.surface, status: 'connected' });
     }

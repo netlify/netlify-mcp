@@ -172,7 +172,7 @@ test('connect-connector returns the Connectors page link for the use asked for',
   assert.match(result.nextStep, /call connect-connector again/);
 });
 
-test('connect-connector picks the one use left to connect, and finds a service by its name', async (t) => {
+test('connect-connector connects agent runs when no use is named, and finds a service by its name', async (t) => {
   const { connectConnectorDomainTool } = await import('./connect-connector.ts');
   netlifyAPI(t);
 
@@ -189,20 +189,21 @@ test('connect-connector links a connection that needs reconnecting', async (t) =
   netlifyAPI(t);
 
   const result = JSON.parse(
-    await connectConnectorDomainTool.cb({ siteId: 'site-1', service: 'linear' }, { request: testRequest() }),
+    await connectConnectorDomainTool.cb({ siteId: 'site-1', service: 'linear', surface: 'runtime' }, { request: testRequest() }),
   );
 
   assert.equal(result.status, 'pending');
   assert.equal(result.url, pageUrl('linear', 'runtime'));
 });
 
-test('connect-connector asks which use when both are left', async (t) => {
+test('connect-connector leaves the live app alone unless it is named', async (t) => {
   const { connectConnectorDomainTool } = await import('./connect-connector.ts');
   netlifyAPI(t);
+  const connect = async (service: string) =>
+    JSON.parse(await connectConnectorDomainTool.cb({ siteId: 'site-1', service }, { request: testRequest() }));
 
-  const result = await connectConnectorDomainTool.cb({ siteId: 'site-1', service: 'resend' }, { request: testRequest() });
-
-  assert.equal(result, "Resend serves agent runs and the live app. Pass surface 'agent' or 'runtime'.");
+  assert.deepEqual(await connect('linear'), { service: 'linear', name: 'Linear', surface: 'agent', status: 'connected' });
+  assert.equal((await connect('resend')).url, pageUrl('resend', 'agent'));
 });
 
 test('connect-connector reports a service that is already connected, with no link', async (t) => {
@@ -216,7 +217,7 @@ test('connect-connector reports a service that is already connected, with no lin
     await connectConnectorDomainTool.cb({ siteId: 'site-1', service: 'airtable', surface: 'runtime' }, { request: testRequest() }),
   );
 
-  assert.deepEqual(figma, { service: 'figma', name: 'Figma', status: 'connected' });
+  assert.deepEqual(figma, { service: 'figma', name: 'Figma', surface: 'agent', status: 'connected' });
   assert.deepEqual(airtable, { service: 'airtable', name: 'Airtable', surface: 'runtime', status: 'connected' });
 });
 
