@@ -139,6 +139,7 @@ test('summarizeRun links the Connectors page for the service an authorization na
     links: [{ surface: 'agent', url: connectLink('agent') }],
   });
   assert.match(summary.nextStep, /pendingConnection\.links/);
+  assert.match(summary.nextStep, /sign in to the service or paste its API key/);
   assert.match(summary.nextStep, /resumes on its own/);
   assert.match(summary.nextStep, /skip it with answer-run-question/);
   assert.ok(!summary.nextStep.includes('mailchimp'));

@@ -30,10 +30,13 @@ export interface SurfaceConnection {
   connectedAt: string | null;
 }
 
+export type ConnectWith = 'sign_in' | 'key' | 'fields';
+
 export interface ProjectConnector {
   service: string;
   name: string;
   surfaces: SurfaceConnection[];
+  connectsWith: Record<Surface, ConnectWith>;
 }
 
 export interface UserConnection {
@@ -53,6 +56,18 @@ export const connectorsPageUrl = (siteName: string) => `https://app.netlify.com/
 export const connectUrl = (siteName: string, service: string, surface: Surface) =>
   `${connectorsPageUrl(siteName)}?${new URLSearchParams({ connector: service, surface, source: 'mcp' }).toString()}`;
 
+const CONNECT_ACTIONS: Record<ConnectWith, (name: string) => string> = {
+  sign_in: (name) => `sign in to ${name} and approve access`,
+  key: (name) => `paste your ${name} API key`,
+  fields: (name) => `enter your ${name} credentials`,
+};
+
+// What the user does on the page the link opens, for the agent to pass on.
+export const connectSteps = ({ connectsWith: ways, name }: ProjectConnector, surface: Surface) => {
+  const steps = `Open the url. In the dialog that opens there, ${CONNECT_ACTIONS[ways[surface]](name)}.`;
+  return surface === 'runtime' ? `${steps} Only a team owner can connect the live app.` : steps;
+};
+
 export const ambiguousSurface = (name: string) =>
   `${name} serves agent runs and the live app. Pass surface 'agent' or 'runtime'.`;
 
@@ -68,6 +83,14 @@ const toSurfaceConnection = (surface: Surface, state: NetlifyConnectionState): S
   connectedAt: state.connected_at ?? null,
 });
 
+const connectsWith = (
+  state: NetlifyConnectionState | undefined,
+  style: NetlifySiteConnection['auth_style'],
+): ConnectWith => {
+  if (style === 'fields') return 'fields';
+  return state?.auth === 'token' ? 'key' : 'sign_in';
+};
+
 const toProjectConnector = (connection: NetlifySiteConnection): ProjectConnector => {
   const surfaces = connection.surfaces ?? [];
   // A connection listed without surfaces carries the agent's state itself.
@@ -78,6 +101,10 @@ const toProjectConnector = (connection: NetlifySiteConnection): ProjectConnector
     service: connection.service,
     name: connection.name ?? connection.service,
     surfaces: [toSurfaceConnection('agent', agent), ...(runtime ? [toSurfaceConnection('runtime', runtime)] : [])],
+    connectsWith: {
+      agent: connectsWith(agent, connection.auth_style),
+      runtime: connectsWith(runtime, connection.auth_style),
+    },
   };
 };
 

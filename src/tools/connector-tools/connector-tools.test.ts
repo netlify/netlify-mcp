@@ -19,8 +19,8 @@ const connections = [
     name: 'Airtable',
     ...notConnected,
     surfaces: [
-      { name: 'agent', ...notConnected },
-      { name: 'runtime', ...teams },
+      { name: 'agent', auth: 'oauth', ...notConnected },
+      { name: 'runtime', auth: 'oauth', ...teams },
     ],
   },
   {
@@ -28,8 +28,8 @@ const connections = [
     name: 'Resend',
     ...notConnected,
     surfaces: [
-      { name: 'agent', ...notConnected },
-      { name: 'runtime', ...notConnected },
+      { name: 'agent', auth: 'token', ...notConnected },
+      { name: 'runtime', auth: 'token', ...notConnected },
     ],
   },
   { service: 'figma', name: 'Figma', ...mine },
@@ -168,8 +168,26 @@ test('connect-connector returns the Connectors page link for the use asked for',
   assert.equal(result.status, 'pending');
   assert.equal(result.surface, 'runtime');
   assert.equal(result.url, pageUrl('resend', 'runtime'));
-  assert.match(result.nextStep, /Give the user the url/);
+  assert.equal(
+    result.userSteps,
+    'Open the url. In the dialog that opens there, paste your Resend API key. Only a team owner can connect the live app.',
+  );
+  assert.match(result.nextStep, /Give the user the url and tell them userSteps/);
   assert.match(result.nextStep, /call connect-connector again/);
+});
+
+test('connect-connector says how the user connects: a sign-in, or a form of credentials', async (t) => {
+  const { connectConnectorDomainTool } = await import('./connect-connector.ts');
+  const snowflake = { service: 'snowflake', name: 'Snowflake', ...notConnected, auth: 'token', auth_style: 'fields' };
+  netlifyAPI(t, { [SITE_CONNECTIONS]: () => Response.json({ connections: [...connections, snowflake] }) });
+  const stepsFor = async (service: string) =>
+    JSON.parse(await connectConnectorDomainTool.cb({ siteId: 'site-1', service }, { request: testRequest() })).userSteps;
+
+  assert.equal(
+    await stepsFor('airtable'),
+    'Open the url. In the dialog that opens there, sign in to Airtable and approve access.',
+  );
+  assert.equal(await stepsFor('snowflake'), 'Open the url. In the dialog that opens there, enter your Snowflake credentials.');
 });
 
 test('connect-connector connects agent runs when no use is named, and finds a service by its name', async (t) => {

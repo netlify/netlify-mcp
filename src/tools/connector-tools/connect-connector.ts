@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { DomainTool } from '../types.js';
 import {
   connectorsPageUrl,
+  connectSteps,
   connectUrl,
   fetchProjectConnectors,
   fetchSiteName,
@@ -13,7 +14,7 @@ import {
 } from './connector-utils.js';
 
 const NEXT_STEP =
-  "Give the user the url. It opens the project's Connectors page with the service ready to connect, and the user finishes there. When they say it is done, call connect-connector again with the same arguments to confirm. Don't call it in a loop.";
+  "Give the user the url and tell them userSteps, which is what they do on the page it opens. When they say it is done, call connect-connector again with the same arguments to confirm. Don't call it in a loop.";
 
 const connectConnectorParamsSchema = z.object({
   siteId: z.string().describe('Id of the Netlify project to connect the service to.'),
@@ -29,7 +30,7 @@ export const connectConnectorDomainTool: DomainTool<typeof connectConnectorParam
   operation: 'connect-connector',
   granularToolName: 'netlify-connect-connector',
   description:
-    "Connect a third-party service, such as Airtable or Resend, to a Netlify project. The user connects it in the Netlify dashboard, where they sign in to the service, so this changes nothing itself: it returns status 'pending' with the url to give the user, or status 'connected' when the service already is. Call it again once the user says they are done, to confirm. An Agent Runner run waiting for that service resumes on its own once it is connected.",
+    "Connect a third-party service, such as Airtable or Resend, to a Netlify project. The user connects it in the Netlify dashboard, where they sign in to the service or paste its API key, so this changes nothing itself: it returns status 'pending' with the url and the steps to give the user, or status 'connected' when the service already is. Call it again once the user says they are done, to confirm. An Agent Runner run waiting for that service resumes on its own once it is connected.",
   showDescriptionInGroupedTool: true,
   inputSchema: connectConnectorParamsSchema,
   toolAnnotations: {
@@ -64,6 +65,7 @@ export const connectConnectorDomainTool: DomainTool<typeof connectConnectorParam
       surface: target.surface,
       status: 'pending',
       url: connectUrl(site.name, slug, target.surface),
+      userSteps: connectSteps(connector, target.surface),
       nextStep: NEXT_STEP,
     });
   },

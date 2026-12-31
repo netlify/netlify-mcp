@@ -111,12 +111,14 @@ export type NetlifyConnectionState = {
   needs_reconsent?: boolean;
   connected_at?: string | null;
   external_label?: string | null;
+  auth?: string | null;
 };
 
 /** One connector of a project. Without `surfaces`, the entry's own state is the agent's. */
 export type NetlifySiteConnection = NetlifyConnectionState & {
   service: string;
   name?: string;
+  auth_style?: string | null;
   surfaces?: (NetlifyConnectionState & { name: 'agent' | 'runtime' })[];
 };
 
