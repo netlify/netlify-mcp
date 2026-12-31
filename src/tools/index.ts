@@ -33,6 +33,7 @@ import { observabilityDomainTools } from './observability-tools/index.js';
 import { feedbackDomainTools } from './feedback-tools/index.js';
 import { agentRunnerDomainTools } from './agent-runner-tools/index.js';
 import { AGENT_RUNNER_TOOL_SUMMARY } from './agent-runner-tools/agent-runner-utils.js';
+import { connectorDomainTools } from './connector-tools/index.js';
 import { checkCompatibility } from '../utils/compatibility.js';
 import { getNetlifyAccessToken, NetlifyUnauthError, NetlifyApiError } from '../utils/api-networking.js';
 import { appendToLog } from '../utils/logging.js';
@@ -41,7 +42,7 @@ import { aggregateToolAnnotations, categorizeToolsByReadWrite, completeToolAnnot
 import { z } from 'zod';
 import type { DomainTool } from './types.js';
 
-const listOfDomainTools = [userDomainTools, deployDomainTools, teamDomainTools, projectDomainTools, extensionDomainTools, observabilityDomainTools, feedbackDomainTools, agentRunnerDomainTools];
+const listOfDomainTools = [userDomainTools, deployDomainTools, teamDomainTools, projectDomainTools, extensionDomainTools, observabilityDomainTools, feedbackDomainTools, agentRunnerDomainTools, connectorDomainTools];
 
 // Leads a grouped write tool's description, which otherwise only lists operation names.
 const groupedWriteSummaries: Record<string, string> = {

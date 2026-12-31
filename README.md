@@ -32,6 +32,7 @@ With Netlify MCP Server, your AI agents can:
 * Enable and manage form submissions
 * Create and manage environment variables and secrets
 * Start Netlify Agent Runner runs to ask questions about a project, change it, or build a new site, and follow them to a deploy preview
+* List the third-party services connected to a project or to you, get the link that connects one, and disconnect them
 * and more...
 ---
 

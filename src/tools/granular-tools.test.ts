@@ -9,10 +9,11 @@ import { teamDomainTools } from './team-tools/index.ts';
 import { projectDomainTools } from './project-tools/index.ts';
 import { extensionDomainTools } from './extension-tools/index.ts';
 import { agentRunnerDomainTools } from './agent-runner-tools/index.ts';
+import { connectorDomainTools } from './connector-tools/index.ts';
 
 const REMOTE_TOOLS = [
   ...userDomainTools, ...deployDomainTools, ...teamDomainTools,
-  ...projectDomainTools, ...extensionDomainTools, ...agentRunnerDomainTools,
+  ...projectDomainTools, ...extensionDomainTools, ...agentRunnerDomainTools, ...connectorDomainTools,
 ].filter(t => !t.omitFromRemoteMCP);
 
 const ua = (value?: string) =>
@@ -80,6 +81,9 @@ test('destructive hints are set per operation, not per domain', () => {
     // Releases the old subdomain back to the shared pool; renaming back may
     // not be possible.
     'update-project-name',
+    // Revokes a connection; getting it back takes the user through the
+    // service's sign-in again.
+    'disconnect-connector',
   ]) {
     assert.equal(byOp[op].destructiveHint, true, `${op} should be destructive`);
   }

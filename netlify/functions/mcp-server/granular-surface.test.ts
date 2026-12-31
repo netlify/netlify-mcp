@@ -115,12 +115,28 @@ test('granular tools carry explicit behaviour hints', async () => {
   // The three real deletes, and nothing else, warn about destruction.
   const destructive = tools.filter(t => t.annotations.destructiveHint).map(t => t.name).sort();
   assert.deepEqual(destructive, [
+    'netlify-disconnect-connector',
     'netlify-extension-change-extension-installation',
     'netlify-project-manage-env-vars',
     'netlify-project-manage-form-submissions',
     'netlify-project-update-project-name',
     'netlify-project-update-visitor-access-controls',
   ]);
+});
+
+test('connectors are exposed on both surfaces, with only the disconnect as a write', async () => {
+  const granular = (await toolsList('openai-mcp/1.0.0')).map(t => t.name);
+  for (const name of ['netlify-get-connectors', 'netlify-connect-connector', 'netlify-disconnect-connector']) {
+    assert.ok(granular.includes(name), `expected ${name}`);
+  }
+
+  const grouped = await toolsList('some-other-client/2.0');
+  const reader = grouped.find(t => t.name === 'netlify-connector-services-reader');
+  const updater = grouped.find(t => t.name === 'netlify-connector-services-updater');
+  assert.match(JSON.stringify(reader.inputSchema), /"const":"get-connectors"/);
+  assert.match(JSON.stringify(reader.inputSchema), /"const":"connect-connector"/);
+  assert.match(JSON.stringify(updater.inputSchema), /"const":"disconnect-connector"/);
+  assert.equal(updater.annotations.destructiveHint, true);
 });
 
 test('feedback is exposed as a write-only tool on both surfaces', async () => {
