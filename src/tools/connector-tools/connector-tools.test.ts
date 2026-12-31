@@ -211,6 +211,10 @@ test('connect-connector links a connection that needs reconnecting', async (t) =
   );
 
   assert.equal(result.status, 'pending');
+  assert.equal(
+    result.userSteps,
+    "Open the url. In Linear's row there, choose Reconnect Linear, then sign in to Linear and approve access. Only a team owner can connect the live app.",
+  );
   assert.equal(result.url, pageUrl('linear', 'runtime'));
 });
 

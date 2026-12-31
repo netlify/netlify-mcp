@@ -65,7 +65,7 @@ export const connectConnectorDomainTool: DomainTool<typeof connectConnectorParam
       surface: target.surface,
       status: 'pending',
       url: connectUrl(site.name, slug, target.surface),
-      userSteps: connectSteps(connector, target.surface),
+      userSteps: connectSteps(connector, target),
       nextStep: NEXT_STEP,
     });
   },

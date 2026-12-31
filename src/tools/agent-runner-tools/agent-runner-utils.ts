@@ -263,7 +263,7 @@ export function summarizeRun(snapshot: NetlifyAgentRunnerSnapshotResponse): Agen
     nextStep = `The run is still working. Tell the user it is in progress and offer to check again later. Do not call get-run repeatedly in the same turn.`;
   } else if (state === 'await_input' && pendingConnection) {
     nextStep =
-      "The agent needs the user to connect a service. Give them each url in pendingConnection.links and tell them what to do there: in the dialog that opens, sign in to the service or paste its API key. Only a team owner can connect a 'runtime' link. The run resumes on its own once the service is connected. Or skip it with answer-run-question.";
+      "The agent needs the user to connect a service. Give them each url in pendingConnection.links and tell them what to do there: in the dialog that opens, or with Reconnect in the service's row when its connection stopped working, sign in to the service or paste its API key. Only a team owner can connect a 'runtime' link. The run resumes on its own once the service is connected. Or skip it with answer-run-question.";
   } else if (state === 'await_input' && pendingQuestion) {
     nextStep =
       pendingQuestion.type && pendingQuestion.type !== 'question'
