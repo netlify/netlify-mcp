@@ -62,7 +62,6 @@ const CONNECT_ACTIONS: Record<ConnectWith, (name: string) => string> = {
   fields: (name) => `enter your ${name} credentials`,
 };
 
-// What the user does on the page the link opens, for the agent to pass on.
 export const connectSteps = ({ connectsWith: ways, name }: ProjectConnector, surface: Surface) => {
   const steps = `Open the url. In the dialog that opens there, ${CONNECT_ACTIONS[ways[surface]](name)}.`;
   return surface === 'runtime' ? `${steps} Only a team owner can connect the live app.` : steps;
