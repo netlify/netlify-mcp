@@ -21,6 +21,7 @@ const disconnectConnectorParamsSchema = z.object({
     ),
   siteId: z
     .string()
+    .min(1)
     .optional()
     .describe(
       "Id of the Netlify project to disconnect the service from. Leave it out to remove the user's own connection from every project.",
@@ -114,6 +115,9 @@ export const disconnectConnectorDomainTool: DomainTool<typeof disconnectConnecto
     destructiveHint: true,
     idempotentHint: false,
   },
+  // Only a missing siteId means every project: an empty one must not widen what is deleted.
   cb: async ({ service, siteId, surface }, { request }) =>
-    siteId ? disconnectFromProject(siteId, service, surface, request) : disconnectFromUser(service, surface, request),
+    siteId === undefined
+      ? disconnectFromUser(service, surface, request)
+      : disconnectFromProject(siteId, service, surface, request),
 };

@@ -5,6 +5,7 @@ import { fetchProjectConnectors, fetchUserConnections, SURFACE_NOTE } from './co
 const getConnectorsParamsSchema = z.object({
   siteId: z
     .string()
+    .min(1)
     .optional()
     .describe(
       "Id of the Netlify project whose connectors to list. Leave it out to list the user's own connections across projects.",
@@ -23,7 +24,7 @@ export const getConnectorsDomainTool: DomainTool<typeof getConnectorsParamsSchem
     idempotentHint: true,
   },
   cb: async ({ siteId }, { request }) => {
-    if (!siteId) {
+    if (siteId === undefined) {
       const connections = await fetchUserConnections(request);
       return typeof connections === 'string' ? connections : JSON.stringify(connections);
     }

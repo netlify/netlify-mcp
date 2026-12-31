@@ -332,6 +332,19 @@ test('disconnect-connector without a project asks for the connection when a serv
   assert.deepEqual(writes(calls), []);
 });
 
+test('disconnect-connector never takes an empty siteId for every project', async (t) => {
+  const { disconnectConnectorDomainTool } = await import('./disconnect-connector.ts');
+  const { getConnectorsDomainTool } = await import('./get-connectors.ts');
+  const { UNAVAILABLE_MESSAGE } = await import('./connector-utils.ts');
+  const calls = netlifyAPI(t, { 'GET /api/v1/sites//connections': () => new Response(null, { status: 404 }) });
+  const emptySite = { service: 'figma', siteId: '' };
+
+  assert.equal(disconnectConnectorDomainTool.inputSchema.safeParse(emptySite).success, false);
+  assert.equal(getConnectorsDomainTool.inputSchema.safeParse({ siteId: '' }).success, false);
+  assert.equal(await disconnectConnectorDomainTool.cb(emptySite, { request: testRequest() }), UNAVAILABLE_MESSAGE);
+  assert.deepEqual(calls, ['GET /api/v1/sites//connections']);
+});
+
 test('disconnect-connector rejects with NetlifyApiError when the API fails', async (t) => {
   const { disconnectConnectorDomainTool } = await import('./disconnect-connector.ts');
   const { NetlifyApiError } = await import('../../utils/api-networking.ts');
