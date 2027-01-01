@@ -17,6 +17,7 @@ You can connect to the Netlify MCP Server using a variety of MCP clients, includ
 * Cline
 * Warp
 * LM Studio
+* [Agent Foundation (a13n)](https://a13n.dev/integrations/#netlify)
 * [See the full list](https://modelcontextprotocol.org/clients)
 
 ---
@@ -78,6 +79,21 @@ Configuration for MCP config files:
     }
   }
 }
+```
+
+### Agent Foundation (a13n)
+
+Netlify is included as a built-in remote MCP preset (OAuth) in [Agent Foundation (a13n)](https://a13n.dev/integrations/#netlify), or import this Harness UI MCP server definition:
+
+```yaml
+schema_version: "2"
+kind: mcp_server
+id: mcp-netlify
+name: Netlify
+transport:
+  url: https://netlify-mcp.netlify.app/mcp
+  oauth:
+    registration: dcr
 ```
 
 For local development, see [Set up local MCP configuration](CONTRIBUTING.md).
